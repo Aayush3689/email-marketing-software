@@ -759,14 +759,14 @@ async fn resolve_feedback_target(
     out
 }
 
-/// Reloads all active DKIM keys from PostgreSQL into `keyring` atomically.
-/// Reloads all active DKIM keys for non-suspended domains from PostgreSQL into `keyring`.
+/// Reloads all active DKIM keys from `PostgreSQL` into `keyring` atomically.
+/// Reloads all active DKIM keys for non-suspended domains from `PostgreSQL` into `keyring`.
 ///
-/// Only replaces `keyring` contents when the PostgreSQL query succeeds so transient DB errors
+/// Only replaces `keyring` contents when the `PostgreSQL` query succeeds so transient DB errors
 /// never wipe healthy in-memory keys.
 ///
 /// # Errors
-/// Returns an error if querying PostgreSQL fails.
+/// Returns an error if querying `PostgreSQL` fails.
 pub async fn reload_dkim_keys_from_db(pool: &PgPool, keyring: &DkimKeyRing) -> Result<usize> {
     let rows = sqlx::query(
         r"SELECT d.domain_name::text AS domain_name,
@@ -813,8 +813,8 @@ pub async fn reload_dkim_keys_from_db(pool: &PgPool, keyring: &DkimKeyRing) -> R
     Ok(count)
 }
 
-/// Loads encrypted DKIM keys from PostgreSQL `dkim_keys` and optionally seeds an initial RSA-2048
-/// key for `primary_domain` only if PostgreSQL has no active key yet, then reloads from DB so DB
+/// Loads encrypted DKIM keys from `PostgreSQL` `dkim_keys` and optionally seeds an initial RSA-2048
+/// key for `primary_domain` only if `PostgreSQL` has no active key yet, then reloads from DB so DB
 /// stays the single authoritative source of truth.
 pub async fn load_or_seed_dkim_keys(
     pg_pool: Option<&PgPool>,

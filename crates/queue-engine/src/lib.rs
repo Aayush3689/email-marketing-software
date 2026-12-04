@@ -36,9 +36,8 @@ impl RabbitMqClient {
     /// # Errors
     /// Returns an error if AMQP TCP/TLS connection or authentication fails.
     pub async fn connect(amqp_url: &str) -> Result<Self> {
-        let props = ConnectionProperties::default()
-            .with_executor(tokio_executor_trait::Tokio::current())
-            .with_reactor(tokio_reactor_trait::Tokio);
+        let props =
+            ConnectionProperties::default().with_executor(tokio_executor_trait::Tokio::current());
         let conn = Connection::connect(amqp_url, props).await?;
         info!("Connected to RabbitMQ");
         Ok(Self { conn })

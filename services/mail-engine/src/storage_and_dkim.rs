@@ -28,7 +28,7 @@ struct CachedPolicy {
 }
 
 /// Decorator over [`MessageStore`] that signs outbound messages on read using the active DKIM key
-/// for the `From:` domain, syncing from PostgreSQL on cache miss / TTL expiry and refusing unsigned
+/// for the `From:` domain, syncing from `PostgreSQL` on cache miss / TTL expiry and refusing unsigned
 /// delivery when `dkim_policy = 'required'`.
 #[derive(Clone)]
 pub struct DkimSigningStore<S> {
