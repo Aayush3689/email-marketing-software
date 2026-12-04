@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # Applies SQL migrations in migrations/ sequentially and records applied versions.
+# Includes a pre-flight destructive SQL guard so unapproved DROP/TRUNCATE operations halt deployment.
 DATABASE_URL="${DATABASE_URL:?DATABASE_URL environment variable is required}"
+ALLOW_DESTRUCTIVE_MIGRATION="${ALLOW_DESTRUCTIVE_MIGRATION:-false}"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 run_psql() {
@@ -11,6 +13,18 @@ run_psql() {
   else
     docker compose -f "${ROOT_DIR}/infrastructure/docker/docker-compose.yml" exec -T postgres \
       psql -U "${POSTGRES_USER:-mailplat}" -d "${POSTGRES_DB:-mailplat}" "$@"
+  fi
+}
+
+check_destructive_sql() {
+  local file="$1"
+  local matches
+  matches="$(grep -niE '^\s*(DROP\s+(TABLE|DATABASE|SCHEMA|COLUMN)|TRUNCATE\s+TABLE)\b' "$file" || true)"
+  if [[ -n "$matches" && "$ALLOW_DESTRUCTIVE_MIGRATION" != "true" ]]; then
+    echo "ERROR: Potentially destructive SQL detected in $(basename "$file"):" >&2
+    echo "$matches" >&2
+    echo "Set ALLOW_DESTRUCTIVE_MIGRATION=true only after explicit review and verified backup." >&2
+    exit 1
   fi
 }
 
@@ -32,6 +46,7 @@ SQL
         continue
     fi
 
+    check_destructive_sql "$file"
     echo "Applying migration: $version"
     run_psql -v ON_ERROR_STOP=1 --single-transaction -f - < "$file"
     run_psql -v ON_ERROR_STOP=1 -v ver="$version" <<'SQL'

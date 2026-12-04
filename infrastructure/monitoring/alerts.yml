@@ -1,6 +1,32 @@
 groups:
   - name: mail_infrastructure_alerts
     rules:
+      - alert: ApiServiceDown
+        expr: up{job="api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "FastConnect API service unreachable"
+          recommended_action: "Check mailplat-api container logs and /readyz endpoint; rollback if caused by recent deploy."
+
+      - alert: SustainedApi5xxErrors
+        expr: sum(rate(mailplat_http_requests_total{status_class="5xx"}[5m])) / clamp_min(sum(rate(mailplat_http_requests_total[5m])), 0.01) > 0.05
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API 5xx error rate exceeded 5% over 5m"
+          recommended_action: "Inspect API error logs and PostgreSQL/Redis/RabbitMQ health."
+
+      - alert: ApiHighLatencyP99
+        expr: histogram_quantile(0.99, sum(rate(mailplat_http_request_duration_seconds_bucket[5m])) by (le)) > 2.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API p99 latency exceeded 2 seconds"
+
       - alert: MtaNodeDown
         expr: up{job="mail-engine"} == 0
         for: 1m
@@ -8,6 +34,7 @@ groups:
           severity: critical
         annotations:
           summary: "Rust MTA node unreachable ({{ $labels.instance }})"
+          recommended_action: "Check mailplat-mail-engine logs on :9100/healthz and RabbitMQ/Postgres connectivity."
 
       - alert: TransactionalQueueWaitHigh
         expr: histogram_quantile(0.99, sum(rate(mta_delivery_stage_duration_seconds_bucket{stage="queue_wait",pool="transactional"}[5m])) by (le)) > 2.0
@@ -32,3 +59,28 @@ groups:
           severity: warning
         annotations:
           summary: "High provider 421/429 adaptive throttling rate on {{ $labels.provider }}"
+
+      - alert: HostDiskUsageCritical
+        expr: (1 - (node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"} / node_filesystem_size_bytes{mountpoint="/",fstype!="tmpfs"})) > 0.85
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "EC2 root disk usage above 85%"
+          recommended_action: "Prune old unused Docker images (not volumes) and verify backup rotation."
+
+      - alert: HostMemoryPressure
+        expr: (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) < 0.15
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "EC2 available memory below 15%"
+
+      - alert: HostHighCpuUsage
+        expr: (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "EC2 CPU utilization above 85% for 5m"

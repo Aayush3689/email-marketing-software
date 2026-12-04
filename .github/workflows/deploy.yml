@@ -1,0 +1,79 @@
+name: Deploy to EC2 Production
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Immutable release tag (e.g. sha-abcdef123456). Defaults to triggering SHA."
+        required: false
+        type: string
+      rollback_to_tag:
+        description: "Optional: roll back directly to this previous release tag instead of deploying"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy & Verify (EC2 Production)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Configure pinned SSH known_hosts and restricted deploy key
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.EC2_SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          printf '%s\n' "${{ secrets.EC2_DEPLOY_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+      - name: Execute versioned EC2 deployment or rollback
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.EC2_DEPLOY_PATH || '/opt/apps/mail-service/current/email-marketing-software' }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+          ROLLBACK_TAG: ${{ github.event.inputs.rollback_to_tag }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          IMAGE_REGISTRY: ghcr.io/${{ github.repository_owner }}/fastconnect
+        run: |
+          set -euo pipefail
+          REL_TAG="${INPUT_RELEASE_TAG:-sha-${TARGET_SHA:0:12}}"
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes "${EC2_USER}@${EC2_HOST}" bash -s <<EOF
+          set -euo pipefail
+          cd "${DEPLOY_PATH}"
+          echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
+          export IMAGE_REGISTRY="${IMAGE_REGISTRY}"
+          if [[ -n "${ROLLBACK_TAG}" ]]; then
+            ./scripts/rollback-ec2.sh "${ROLLBACK_TAG}"
+          else
+            git fetch origin main
+            git checkout --detach "${TARGET_SHA}"
+            chmod +x scripts/*.sh
+            export RELEASE_TAG="${REL_TAG}"
+            export GIT_SHA="${TARGET_SHA}"
+            export BRANCH="main"
+            ./scripts/deploy-ec2.sh
+          fi
+          EOF
+
+      - name: Cleanup SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

@@ -95,6 +95,16 @@ describe('@mail/api', () => {
     assert.equal(body.status, 'ok');
   });
 
+  it('exposes Prometheus HTTP request and latency metrics on /metrics', async () => {
+    await fetch(`${baseUrl}/v1`);
+    const metricsRes = await fetch(`${baseUrl}/metrics`);
+    assert.equal(metricsRes.status, 200);
+    const text = await metricsRes.text();
+    assert.match(text, /mailplat_api_uptime_seconds \d+/);
+    assert.match(text, /mailplat_http_requests_total\{status_class="2xx"\} [1-9]\d*/);
+    assert.match(text, /mailplat_http_request_duration_seconds_bucket\{le="\+Inf"\} [1-9]\d*/);
+  });
+
   it('returns 200 on /readyz when dependencies are healthy and 503 when degraded', async () => {
     postgresHealthy = true;
     const okRes = await fetch(`${baseUrl}/readyz`);

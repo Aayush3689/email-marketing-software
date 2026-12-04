@@ -151,6 +151,7 @@ services:
       - mailplat-internal
 
   dovecot:
+    image: ${IMAGE_REGISTRY:-ghcr.io/aayush3689/fastconnect}-dovecot:${RELEASE_TAG:-local}
     build:
       context: ../dovecot
     container_name: mailplat-dovecot
@@ -181,6 +182,7 @@ services:
       - mailplat-internal
 
   api:
+    image: ${IMAGE_REGISTRY:-ghcr.io/aayush3689/fastconnect}-node:${RELEASE_TAG:-local}
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.node
@@ -188,6 +190,8 @@ services:
     restart: unless-stopped
     env_file:
       - ../../.env
+    environment:
+      RELEASE_TAG: ${RELEASE_TAG:-local}
     command: ["node", "apps/api/dist/index.js"]
     ports:
       - "127.0.0.1:4000:4000"
@@ -209,6 +213,7 @@ services:
       - mailplat-internal
 
   scheduler:
+    image: ${IMAGE_REGISTRY:-ghcr.io/aayush3689/fastconnect}-node:${RELEASE_TAG:-local}
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.node
@@ -231,6 +236,7 @@ services:
       - mailplat-internal
 
   mailbox-service:
+    image: ${IMAGE_REGISTRY:-ghcr.io/aayush3689/fastconnect}-node:${RELEASE_TAG:-local}
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.node
@@ -255,6 +261,7 @@ services:
       - mailplat-internal
 
   mail-engine:
+    image: ${IMAGE_REGISTRY:-ghcr.io/aayush3689/fastconnect}-mta:${RELEASE_TAG:-local}
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.mail-engine
@@ -291,6 +298,7 @@ services:
       - mailplat-internal
 
   web:
+    image: ${IMAGE_REGISTRY:-ghcr.io/aayush3689/fastconnect}-web:${RELEASE_TAG:-local}
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.frontend
@@ -310,6 +318,7 @@ services:
       - mailplat-internal
 
   mail:
+    image: ${IMAGE_REGISTRY:-ghcr.io/aayush3689/fastconnect}-mail:${RELEASE_TAG:-local}
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.frontend
@@ -329,6 +338,7 @@ services:
       - mailplat-internal
 
   admin:
+    image: ${IMAGE_REGISTRY:-ghcr.io/aayush3689/fastconnect}-admin:${RELEASE_TAG:-local}
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.frontend
@@ -344,6 +354,18 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
+    networks:
+      - mailplat-internal
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: mailplat-node-exporter
+    restart: unless-stopped
+    command:
+      - "--path.rootfs=/host"
+    pid: host
+    volumes:
+      - "/:/host:ro,rslave"
     networks:
       - mailplat-internal
 
@@ -381,8 +403,22 @@ services:
       - "127.0.0.1:3001:3000"
     volumes:
       - grafanadata:/var/lib/grafana
+      - ../monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
-      prometheus:
+      node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: mailplat-node-exporter
+    restart: unless-stopped
+    command:
+      - "--path.rootfs=/host"
+    pid: host
+    volumes:
+      - "/:/host:ro,rslave"
+    networks:
+      - mailplat-internal
+
+  prometheus:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]

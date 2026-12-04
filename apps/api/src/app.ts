@@ -35,7 +35,12 @@ import {
   renderPersonalizedContent,
 } from './services/marketing-engine.js';
 import { uuidv7 } from './utils/uuidv7.js';
-import { createHealthRouter, type ReadinessDeps } from './routes/health.js';
+import {
+  ApiMetricsCollector,
+  createHealthRouter,
+  createHttpMetricsMiddleware,
+  type ReadinessDeps,
+} from './routes/health.js';
 import { createMailboxesRouter, type MailboxStore } from './routes/mailboxes.js';
 import { createWebhooksRouter, type WebhookStore } from './routes/webhooks.js';
 
@@ -88,7 +93,9 @@ export function createApp(deps: AppDependencies): Express {
     next();
   });
 
-  app.use(createHealthRouter(deps.readiness));
+  const metricsCollector = new ApiMetricsCollector();
+  app.use(createHttpMetricsMiddleware(metricsCollector));
+  app.use(createHealthRouter(deps.readiness, metricsCollector));
 
   app.get('/v1', (_req, res) => {
     res.status(200).json({
