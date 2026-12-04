@@ -73,23 +73,6 @@ export function DomainActionsMenu({
         {runningDiagnostics ? 'Diagnosing...' : 'Full Check'}
       </Button>
 
-      <Button
-        size="sm"
-        variant="ghost"
-        aria-label="Delete domain"
-        className="text-red-600 dark:text-red-400 hover:bg-red-500/10 hover:text-red-600"
-        onClick={() => {
-          setMenuOpen(false);
-          setConfirmName('');
-          setConfirmCleanup(false);
-          onClearDeleteDependencies();
-          setDeleteOpen(true);
-        }}
-      >
-        <Trash2 className="h-3.5 w-3.5" />
-        Delete
-      </Button>
-
       <div className="relative">
         <Button
           size="sm"

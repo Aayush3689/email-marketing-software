@@ -23,8 +23,17 @@ describe('@mail/validation', () => {
     assert.equal(parsed.success, false);
   });
 
-  it('normalizes and validates domain names', () => {
-    const parsed = createDomainRequestSchema.parse({ domainName: '  MAIL.Example.COM ' });
+  it('normalizes and validates domain names including trailing dots and IDNs', () => {
+    const parsed = createDomainRequestSchema.parse({ domainName: '  MAIL.Example.COM. ' });
     assert.equal(parsed.domainName, 'mail.example.com');
+
+    const idn = createDomainRequestSchema.parse({ domainName: 'münchen.de.' });
+    assert.equal(idn.domainName, 'xn--mnchen-3ya.de');
+
+    const ipRejected = createDomainRequestSchema.safeParse({ domainName: '192.168.1.1' });
+    assert.equal(ipRejected.success, false);
+
+    const singleLabel = createDomainRequestSchema.safeParse({ domainName: 'localhost' });
+    assert.equal(singleLabel.success, false);
   });
 });

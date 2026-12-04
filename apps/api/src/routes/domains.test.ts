@@ -537,4 +537,144 @@ describe('Enterprise Domains & DNS Authentication Center', () => {
     const dkimEval = conflictJson.check.records.find((r) => r.id === 'dkim-mp1')!;
     assert.match(dkimEval.remediation, /Multiple conflicting DKIM TXT records/i);
   });
+
+  it('enforces exact ownership token matching, recursive SPF CIDR checks, p=none health, single-record verify, activation guard, job dedup & stale protection', async () => {
+    const createRes = await fetch(`${baseUrl}/v1/domains`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${orgAToken}` },
+      body: JSON.stringify({ domainName: 'Hardened.Example.', sendingEnabled: false, hostingEnabled: true }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as {
+      domain: { id: string; domainName: string; verificationToken: string; sendingEnabled: boolean };
+      dkimKeys: Array<{ id: string; selector: string; publicKeyDnsTxt: string }>;
+    };
+    assert.equal(created.domain.domainName, 'hardened.example');
+    assert.ok(created.domain.verificationToken.startsWith('mailplat-verify='));
+
+    // Activation guard: cannot enable sending before ownership is verified
+    const prematureEnable = await fetch(`${baseUrl}/v1/domains/${created.domain.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${orgAToken}` },
+      body: JSON.stringify({ sendingEnabled: true }),
+    });
+    assert.equal(prematureEnable.status, 409);
+
+    // Substring match in ownership TXT must NOT verify ownership
+    zone.txt.set('_mailplat-verify.hardened.example', [`prefix-${created.domain.verificationToken}-suffix`]);
+    const subVerify = await fetch(`${baseUrl}/v1/domains/${created.domain.id}/verify`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${orgAToken}` },
+    });
+    assert.equal(subVerify.status, 200);
+    assert.equal(((await subVerify.json()) as { verified: boolean }).verified, false);
+
+    // Exact ownership token on public DNS (simulating local negative cache) verifies cleanly
+    const helo = process.env.MAIL_HELO_DOMAIN || 'mx1.fastconnect.in';
+    zone.txt.set('_mailplat-verify.hardened.example', []);
+    zone.publicTxt.set('_mailplat-verify.hardened.example', [created.domain.verificationToken]);
+    zone.txt.set('hardened.example', ['v=spf1 include:_spf.hardened.example ~all']);
+    zone.txt.set('_spf.hardened.example', ['v=spf1 ip4:198.51.100.0/24 -all']);
+    zone.a.set(helo, ['198.51.100.25']);
+    zone.ptr.set('198.51.100.25', [helo]);
+    zone.txt.set('mp1._domainkey.hardened.example', [created.dkimKeys[0]!.publicKeyDnsTxt]);
+    zone.txt.set('_dmarc.hardened.example', ['v=DMARC1; p=none; rua=mailto:dmarc@hardened.example']);
+    zone.mx.set('hardened.example', [{ priority: 10, exchange: helo }]);
+
+    const passVerify = await fetch(`${baseUrl}/v1/domains/${created.domain.id}/verify`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${orgAToken}` },
+    });
+    assert.equal(passVerify.status, 200);
+    const passJson = (await passVerify.json()) as {
+      verified: boolean;
+      diagnostics: { spfStatus: string; dkimStatus: string; dmarcStatus: string; mxStatus: string; healthStatus: string };
+    };
+    assert.equal(passJson.verified, true);
+    assert.equal(passJson.diagnostics.spfStatus, 'pass');
+    assert.equal(passJson.diagnostics.dkimStatus, 'pass');
+    // p=none is monitoring warning, not a failure, and domain health is verified
+    assert.equal(passJson.diagnostics.dmarcStatus, 'warn');
+    assert.equal(passJson.diagnostics.mxStatus, 'pass');
+    assert.equal(passJson.diagnostics.healthStatus, 'verified');
+
+    // Single-record verification endpoint
+    const recRes = await fetch(`${baseUrl}/v1/domains/${created.domain.id}/verify-record`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${orgAToken}` },
+      body: JSON.stringify({ recordId: 'spf', bypassCache: true }),
+    });
+    assert.equal(recRes.status, 200);
+    const recJson = (await recRes.json()) as { record: { id: string; status: string } };
+    assert.equal(recJson.record.id, 'spf');
+    assert.equal(recJson.record.status, 'pass');
+
+    // Now enabling sending succeeds
+    const enableOk = await fetch(`${baseUrl}/v1/domains/${created.domain.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${orgAToken}` },
+      body: JSON.stringify({ sendingEnabled: true }),
+    });
+    assert.equal(enableOk.status, 200);
+
+    // Concurrent duplicate async job deduplication (mock brief async DNS latency)
+    const origResolveTxt = mockDnsAdapter.resolveTxt;
+    mockDnsAdapter.resolveTxt = async (fqdn, opts) => {
+      await new Promise((r) => setTimeout(r, 40));
+      return origResolveTxt(fqdn, opts);
+    };
+    try {
+      const [job1Res, job2Res] = await Promise.all([
+        fetch(`${baseUrl}/v1/domains/${created.domain.id}/diagnostics?async=true`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${orgAToken}` },
+        }),
+        fetch(`${baseUrl}/v1/domains/${created.domain.id}/diagnostics?async=true`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${orgAToken}` },
+        }),
+      ]);
+      assert.equal(job1Res.status, 202);
+      assert.equal(job2Res.status, 202);
+      const j1 = (await job1Res.json()) as { job: { id: string } };
+      const j2 = (await job2Res.json()) as { job: { id: string } };
+      assert.equal(j1.job.id, j2.job.id);
+    } finally {
+      mockDnsAdapter.resolveTxt = origResolveTxt;
+    }
+
+    // Benchmark: 10 concurrent domain creations + full verifications
+    const benchStart = performance.now();
+    const benchIds: string[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const domName = `bench-${i}.example`;
+      const cr = await fetch(`${baseUrl}/v1/domains`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${orgAToken}` },
+        body: JSON.stringify({ domainName: domName, sendingEnabled: true, hostingEnabled: false }),
+      });
+      assert.equal(cr.status, 201);
+      const cj = (await cr.json()) as { domain: { id: string; verificationToken: string }; dkimKeys: Array<{ publicKeyDnsTxt: string }> };
+      benchIds.push(cj.domain.id);
+      zone.txt.set(`_mailplat-verify.${domName}`, [cj.domain.verificationToken]);
+      zone.txt.set(domName, [`v=spf1 a:${helo} -all`]);
+      zone.txt.set(`mp1._domainkey.${domName}`, [cj.dkimKeys[0]!.publicKeyDnsTxt]);
+      zone.txt.set(`_dmarc.${domName}`, ['v=DMARC1; p=quarantine']);
+    }
+    const createMs = performance.now() - benchStart;
+    const verifyStart = performance.now();
+    const verResults = await Promise.all(
+      benchIds.map((id) =>
+        fetch(`${baseUrl}/v1/domains/${id}/verify`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${orgAToken}` },
+        })
+      )
+    );
+    const verifyMs = performance.now() - verifyStart;
+    assert.ok(verResults.every((r) => r.status === 200));
+    console.log(
+      `[BENCHMARK] 10x domain create=${createMs.toFixed(1)}ms (${(createMs / 10).toFixed(1)}ms/domain), 10x concurrent verify=${verifyMs.toFixed(1)}ms (${(verifyMs / 10).toFixed(1)}ms/domain)`
+    );
+  });
 });

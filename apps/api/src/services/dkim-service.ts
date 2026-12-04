@@ -338,11 +338,36 @@ export function extractNormalizedDkimPublicKeyBase64(txt: string): {
     }
   }
 
-  return {
-    validSyntax: true,
-    keyType,
-    pValue,
-    canonicalPkcs1Base64: pValue,
-    sha256Fingerprint: createHash('sha256').update(pValue).digest('hex'),
-  };
+  if (keyType === 'ed25519') {
+    try {
+      const raw = Buffer.from(pValue, 'base64');
+      // RFC 8463: Ed25519 DKIM p= must be raw 32-byte public key (or 44-byte SPKI)
+      let raw32: Buffer;
+      if (raw.length === 32) {
+        raw32 = raw;
+      } else if (raw.length === 44) {
+        const pubObj = createPublicKey({ key: raw, format: 'der', type: 'spki' });
+        const spki = Buffer.from(pubObj.export({ format: 'der', type: 'spki' }));
+        raw32 = spki.subarray(12);
+      } else {
+        return { validSyntax: false, keyType, pValue, canonicalPkcs1Base64: null, sha256Fingerprint: null };
+      }
+      if (raw32.length !== 32) {
+        return { validSyntax: false, keyType, pValue, canonicalPkcs1Base64: null, sha256Fingerprint: null };
+      }
+      const canonical = raw32.toString('base64');
+      return {
+        validSyntax: true,
+        keyType,
+        pValue,
+        canonicalPkcs1Base64: canonical,
+        sha256Fingerprint: createHash('sha256').update(canonical).digest('hex'),
+      };
+    } catch {
+      return { validSyntax: false, keyType, pValue, canonicalPkcs1Base64: null, sha256Fingerprint: null };
+    }
+  }
+
+  // Unsupported algorithm (e.g. k=dsa or unknown)
+  return { validSyntax: false, keyType, pValue, canonicalPkcs1Base64: null, sha256Fingerprint: null };
 }

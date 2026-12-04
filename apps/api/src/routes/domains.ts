@@ -1,19 +1,24 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type {
   DnsCheckState,
+  DnsRecordDescriptor,
   DnsRecordEvaluation,
   DkimKeySummary,
   DomainDeliverabilityMetrics,
   DomainDnsCheckHistoryItem,
   DomainHealthStatus,
   DomainHostingSummary,
+  DomainIndependentStatus,
   DomainNotification,
 } from '@mail/shared-types';
 import {
   createDomainRequestSchema,
   deleteDomainSchema,
+  normalizeDomainName,
   rotateDkimSchema,
+  runDiagnosticsRequestSchema,
   updateDomainSettingsSchema,
+  verifyRecordRequestSchema,
 } from '@mail/validation';
 import { Router } from 'express';
 import { requireAuth, requireOrgRole } from '../auth/security.js';
@@ -23,6 +28,7 @@ import {
   type DnsLookupAdapter,
   type FullDomainDnsDiagnostics,
   buildExpectedDmarcValue,
+  computeDomainIndependentStatus,
   createNodeDnsAdapter,
   diffDnsSnapshots,
   getInfraDnsConfig,
@@ -34,6 +40,9 @@ export interface DomainRecord {
   organizationId: string;
   domainName: string;
   verificationToken: string;
+  verificationTokenCreatedAt?: string;
+  verificationTokenExpiresAt?: string | null;
+  verificationVersion?: number;
   ownershipVerifiedAt: string | null;
   sendingEnabled: boolean;
   hostingEnabled: boolean;
@@ -79,8 +88,11 @@ export interface DomainDnsJobRecord {
   id: string;
   organizationId: string;
   domainId: string;
-  status: 'queued' | 'running' | 'completed' | 'failed';
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   triggerSource: 'manual' | 'scheduled' | 'verify' | 'auto';
+  checkType?: 'verify' | 'diagnostics' | 'reverify' | 'record';
+  targetRecordId?: string | null;
+  checkVersion?: number | null;
   resultCheckId: string | null;
   errorMessage: string | null;
   createdAt: string;
@@ -122,6 +134,7 @@ export interface DomainUpdatePatch {
 
 export interface DomainListItem extends DomainRecord {
   healthStatus: DomainHealthStatus;
+  independentStatus?: DomainIndependentStatus;
   spfStatus: DnsCheckState;
   dkimStatus: DnsCheckState;
   dmarcStatus: DnsCheckState;
@@ -164,19 +177,25 @@ export interface DomainStore {
   revokeDkimKey?(orgId: string, domainId: string, keyId: string): Promise<boolean>;
   recordDnsCheckResult?(
     domainId: string,
-    report: FullDomainDnsDiagnostics
+    report: FullDomainDnsDiagnostics,
+    expectedVersion?: number
   ): Promise<DomainDnsCheckHistoryItem>;
   listDnsCheckHistory?(domainId: string, limit?: number): Promise<DomainDnsCheckHistoryItem[]>;
   enqueueDnsJob?(
     orgId: string,
     domainId: string,
     triggerSource: DomainDnsJobRecord['triggerSource'],
-    requestedBy?: string | null
+    requestedBy?: string | null,
+    options?: {
+      checkType?: 'verify' | 'diagnostics' | 'reverify' | 'record';
+      targetRecordId?: string | null;
+    }
   ): Promise<DomainDnsJobRecord>;
   updateDnsJob?(
     jobId: string,
     patch: { status: DomainDnsJobRecord['status']; resultCheckId?: string; errorMessage?: string }
   ): Promise<void>;
+  cancelDnsJob?(orgId: string, domainId: string, jobId: string): Promise<DomainDnsJobRecord | null>;
   getDnsJob?(orgId: string, domainId: string, jobId: string): Promise<DomainDnsJobRecord | null>;
   getDeliverabilityMetrics?(orgId: string, domainId: string, domainName: string): Promise<DomainDeliverabilityMetrics>;
   getHostingSummary?(orgId: string, domainId: string, domainName: string): Promise<DomainHostingSummary>;
@@ -267,17 +286,21 @@ export class InMemoryDomainStore implements DomainStore {
     sendingEnabled: boolean;
     hostingEnabled: boolean;
   }): Promise<DomainRecord> {
-    const normalized = input.domainName.trim().toLowerCase();
+    const normalized = normalizeDomainName(input.domainName);
     const duplicate = [...this.records.values()].find((d) => d.domainName === normalized);
     if (duplicate) {
       throw new AppError(409, 'DOMAIN_EXISTS', `Domain ${normalized} is already registered`);
     }
     const defaultSel = (process.env.DKIM_SELECTOR || 'mp1').trim().toLowerCase();
+    const now = Date.now();
     const record: DomainRecord = {
       id: randomUUID(),
       organizationId: input.organizationId,
       domainName: normalized,
-      verificationToken: `mp-verify-${randomBytes(12).toString('hex')}`,
+      verificationToken: `mailplat-verify=${randomBytes(16).toString('hex')}`,
+      verificationTokenCreatedAt: new Date(now).toISOString(),
+      verificationTokenExpiresAt: new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      verificationVersion: 0,
       ownershipVerifiedAt: null,
       sendingEnabled: input.sendingEnabled,
       hostingEnabled: input.hostingEnabled,
@@ -303,7 +326,7 @@ export class InMemoryDomainStore implements DomainStore {
       bimiVmcUrl: null,
       lastDnsCheckedAt: null,
       lastAuthPassedAt: null,
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(now).toISOString(),
     };
     this.records.set(record.id, record);
     await this.ensureInitialDkimKey(record.id, normalized, defaultSel);
@@ -326,7 +349,10 @@ export class InMemoryDomainStore implements DomainStore {
   async regenerateVerificationToken(orgId: string, domainId: string): Promise<DomainRecord | null> {
     const found = await this.getDomain(orgId, domainId);
     if (!found) return null;
-    found.verificationToken = `mp-verify-${randomBytes(12).toString('hex')}`;
+    const now = Date.now();
+    found.verificationToken = `mailplat-verify=${randomBytes(16).toString('hex')}`;
+    found.verificationTokenCreatedAt = new Date(now).toISOString();
+    found.verificationTokenExpiresAt = new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString();
     found.ownershipVerifiedAt = null;
     return found;
   }
@@ -425,10 +451,14 @@ export class InMemoryDomainStore implements DomainStore {
 
   async recordDnsCheckResult(
     domainId: string,
-    report: FullDomainDnsDiagnostics
+    report: FullDomainDnsDiagnostics,
+    expectedVersion?: number
   ): Promise<DomainDnsCheckHistoryItem> {
     const dom = this.records.get(domainId);
-    if (dom) {
+    const currentVersion = dom?.verificationVersion ?? 0;
+    const isStale = expectedVersion !== undefined && expectedVersion < currentVersion;
+    if (dom && !isStale) {
+      dom.verificationVersion = currentVersion + 1;
       dom.lastDnsCheckedAt = report.checkedAt;
       if (report.ownershipMatched && !dom.ownershipVerifiedAt) {
         dom.ownershipVerifiedAt = report.checkedAt;
@@ -448,10 +478,12 @@ export class InMemoryDomainStore implements DomainStore {
       mxStatus: report.mxStatus,
       ptrStatus: report.ptrStatus,
       checkedAt: report.checkedAt,
-      changes,
+      changes: isStale ? [...changes, '(stale background check ignored for domain summary)'] : changes,
       records: report.records,
     };
-    this.dnsChecks.set(domainId, [item, ...prevList].slice(0, 25));
+    if (!isStale) {
+      this.dnsChecks.set(domainId, [item, ...prevList].slice(0, 25));
+    }
     return item;
   }
 
@@ -462,14 +494,31 @@ export class InMemoryDomainStore implements DomainStore {
   async enqueueDnsJob(
     orgId: string,
     domainId: string,
-    triggerSource: DomainDnsJobRecord['triggerSource']
+    triggerSource: DomainDnsJobRecord['triggerSource'],
+    _requestedBy?: string | null,
+    options?: { checkType?: 'verify' | 'diagnostics' | 'reverify' | 'record'; targetRecordId?: string | null }
   ): Promise<DomainDnsJobRecord> {
+    const checkType = options?.checkType ?? 'diagnostics';
+    for (const existing of this.dnsJobs.values()) {
+      if (
+        existing.organizationId === orgId &&
+        existing.domainId === domainId &&
+        (existing.checkType ?? 'diagnostics') === checkType &&
+        (existing.status === 'queued' || existing.status === 'running')
+      ) {
+        return existing;
+      }
+    }
+    const dom = this.records.get(domainId);
     const job: DomainDnsJobRecord = {
       id: randomUUID(),
       organizationId: orgId,
       domainId,
       status: 'queued',
       triggerSource,
+      checkType,
+      targetRecordId: options?.targetRecordId ?? null,
+      checkVersion: dom?.verificationVersion ?? 0,
       resultCheckId: null,
       errorMessage: null,
       createdAt: new Date().toISOString(),
@@ -485,12 +534,24 @@ export class InMemoryDomainStore implements DomainStore {
     patch: { status: DomainDnsJobRecord['status']; resultCheckId?: string; errorMessage?: string }
   ): Promise<void> {
     const job = this.dnsJobs.get(jobId);
-    if (!job) return;
+    if (!job || job.status === 'cancelled') return;
     job.status = patch.status;
     if (patch.status === 'running') job.startedAt = new Date().toISOString();
-    if (patch.status === 'completed' || patch.status === 'failed') job.completedAt = new Date().toISOString();
+    if (patch.status === 'completed' || patch.status === 'failed' || patch.status === 'cancelled') {
+      job.completedAt = new Date().toISOString();
+    }
     if (patch.resultCheckId) job.resultCheckId = patch.resultCheckId;
     if (patch.errorMessage) job.errorMessage = patch.errorMessage;
+  }
+
+  async cancelDnsJob(orgId: string, domainId: string, jobId: string): Promise<DomainDnsJobRecord | null> {
+    const job = await this.getDnsJob(orgId, domainId, jobId);
+    if (!job) return null;
+    if (job.status === 'queued') {
+      job.status = 'cancelled';
+      job.completedAt = new Date().toISOString();
+    }
+    return job;
   }
 
   async getDnsJob(orgId: string, domainId: string, jobId: string): Promise<DomainDnsJobRecord | null> {
@@ -564,10 +625,21 @@ export class InMemoryDomainStore implements DomainStore {
   }
 }
 
+function relativeHostLabel(fqdn: string, rootDomain: string): string {
+  const lowFqdn = fqdn.toLowerCase();
+  const lowRoot = rootDomain.toLowerCase();
+  if (lowFqdn === lowRoot) return '@';
+  const suffix = `.${lowRoot}`;
+  if (lowFqdn.endsWith(suffix)) {
+    return lowFqdn.slice(0, -suffix.length);
+  }
+  return lowFqdn;
+}
+
 export function buildRequiredDnsRecords(
   domain: DomainRecord,
   dkimKeys: StoredDkimKeyRecord[] = []
-) {
+): DnsRecordDescriptor[] {
   const infra = getInfraDnsConfig();
   const spfMechanism = infra.spfIncludeDomain
     ? `include:${infra.spfIncludeDomain}`
@@ -578,76 +650,128 @@ export function buildRequiredDnsRecords(
   const activeSel = activeKey?.selector ?? domain.activeDkimSelector ?? 'mp1';
   const expectedDkim = activeKey?.publicKeyDnsTxt ?? 'v=DKIM1; k=rsa; p=<generating>';
 
-  const records = [
+  const records: DnsRecordDescriptor[] = [
     {
+      id: 'ownership',
+      section: 'ownership',
       type: 'TXT',
       host: `_mailplat-verify.${domain.domainName}`,
+      relativeHost: relativeHostLabel(`_mailplat-verify.${domain.domainName}`, domain.domainName),
       value: domain.verificationToken,
+      ttl: 300,
+      required: true,
       purpose: 'Domain ownership verification',
     },
     {
-      type: 'MX',
-      host: domain.domainName,
-      value: `10 ${infra.heloDomain}`,
-      purpose: domain.hostingEnabled ? 'Inbound mailbox delivery (required)' : 'Inbound MX routing (for bounce/inbox hosting)',
-    },
-    {
+      id: 'spf',
+      section: 'outbound',
       type: 'TXT',
       host: domain.customReturnPathDomain || domain.domainName,
+      relativeHost: relativeHostLabel(domain.customReturnPathDomain || domain.domainName, domain.domainName),
       value: `v=spf1 ${spfMechanism} -all`,
+      ttl: 3600,
+      required: domain.sendingEnabled,
       purpose: 'SPF sender authorization',
     },
     {
+      id: `dkim-${activeSel}`,
+      section: 'outbound',
       type: 'TXT',
       host: activeKey?.dnsRecordName ?? `${activeSel}._domainkey.${domain.domainName}`,
+      relativeHost: relativeHostLabel(activeKey?.dnsRecordName ?? `${activeSel}._domainkey.${domain.domainName}`, domain.domainName),
       value: expectedDkim,
+      ttl: 3600,
+      required: domain.sendingEnabled,
       purpose: `DKIM cryptographic signing (active selector: ${activeSel})`,
     },
     {
+      id: 'dmarc',
+      section: 'outbound',
       type: 'TXT',
       host: `_dmarc.${domain.domainName}`,
+      relativeHost: '_dmarc',
       value: buildExpectedDmarcValue(domain),
+      ttl: 3600,
+      required: false,
       purpose: 'DMARC policy & reporting',
+    },
+    {
+      id: 'mx',
+      section: 'inbound',
+      type: 'MX',
+      host: domain.domainName,
+      relativeHost: '@',
+      value: `10 ${infra.heloDomain}`,
+      priority: 10,
+      ttl: 3600,
+      required: domain.hostingEnabled,
+      purpose: domain.hostingEnabled ? 'Inbound mailbox delivery (required)' : 'Inbound MX routing (for bounce/inbox hosting)',
     },
   ];
 
   if (domain.customReturnPathDomain) {
     records.push({
+      id: 'return-path-mx',
+      section: 'outbound',
       type: 'MX',
       host: domain.customReturnPathDomain,
+      relativeHost: relativeHostLabel(domain.customReturnPathDomain, domain.domainName),
       value: `10 ${infra.heloDomain}`,
+      priority: 10,
+      ttl: 3600,
+      required: true,
       purpose: 'Custom Return-Path bounce reception',
     });
   }
   if (domain.customTrackingDomain) {
     records.push({
+      id: 'tracking-cname',
+      section: 'outbound',
       type: 'CNAME',
       host: domain.customTrackingDomain,
+      relativeHost: relativeHostLabel(domain.customTrackingDomain, domain.domainName),
       value: infra.trackingCnameTarget || infra.heloDomain,
+      ttl: 3600,
+      required: false,
       purpose: 'Custom open/click tracking CNAME',
     });
   }
   if (domain.mtaStsMode !== 'none') {
     records.push({
+      id: 'mta-sts',
+      section: 'security',
       type: 'TXT',
       host: `_mta-sts.${domain.domainName}`,
+      relativeHost: '_mta-sts',
       value: `v=STSv1; id=${new Date().toISOString().slice(0, 10).replaceAll('-', '')}01`,
+      ttl: 3600,
+      required: false,
       purpose: `MTA-STS policy announcement (${domain.mtaStsMode})`,
     });
   }
   if (domain.tlsRptRua) {
     records.push({
+      id: 'tls-rpt',
+      section: 'security',
       type: 'TXT',
       host: `_smtp._tls.${domain.domainName}`,
+      relativeHost: '_smtp._tls',
       value: `v=TLSRPTv1; rua=${domain.tlsRptRua}`,
+      ttl: 3600,
+      required: false,
       purpose: 'SMTP TLS Reporting (TLSRPT)',
     });
   }
   if (domain.bimiLogoUrl) {
     records.push({
+      id: 'bimi',
+      section: 'security',
       type: 'TXT',
       host: `${domain.bimiSelector || 'default'}._bimi.${domain.domainName}`,
+      relativeHost: `${domain.bimiSelector || 'default'}._bimi`,
       value: `v=BIMI1; l=${domain.bimiLogoUrl}${domain.bimiVmcUrl ? `; a=${domain.bimiVmcUrl}` : ''}`,
+      ttl: 3600,
+      required: false,
       purpose: 'BIMI brand indicator (optional)',
     });
   }
@@ -665,6 +789,25 @@ function deriveDomainHealthSummary(
   const mxStatus = latestCheck?.mxStatus ?? 'unchecked';
   const ptrStatus = latestCheck?.ptrStatus ?? 'unchecked';
 
+  const ownershipExpired =
+    !domain.ownershipVerifiedAt &&
+    Boolean(domain.verificationTokenExpiresAt) &&
+    Date.parse(domain.verificationTokenExpiresAt!) < Date.now();
+
+  const independentStatus = computeDomainIndependentStatus({
+    isSuspended: domain.isSuspended,
+    ownershipVerifiedAt: domain.ownershipVerifiedAt,
+    ownershipMatched: Boolean(domain.ownershipVerifiedAt),
+    ownershipExpired,
+    sendingEnabled: domain.sendingEnabled,
+    hostingEnabled: domain.hostingEnabled,
+    spfStatus,
+    dkimStatus,
+    dmarcStatus,
+    mxStatus,
+    ptrStatus,
+  });
+
   let healthStatus: DomainHealthStatus;
   if (domain.isSuspended) {
     healthStatus = 'suspended';
@@ -674,13 +817,13 @@ function deriveDomainHealthSummary(
     healthStatus = 'pending_verification';
   } else if (
     (domain.sendingEnabled && (spfStatus === 'fail' || dkimStatus === 'fail')) ||
-    (domain.hostingEnabled && mxStatus === 'fail')
+    (domain.hostingEnabled && mxStatus === 'fail') ||
+    dmarcStatus === 'fail'
   ) {
     healthStatus = 'dns_misconfigured';
   } else if (
-    spfStatus === 'unchecked' ||
-    dkimStatus === 'unchecked' ||
-    dmarcStatus !== 'pass' ||
+    (domain.sendingEnabled && (spfStatus !== 'pass' || dkimStatus !== 'pass')) ||
+    (domain.hostingEnabled && mxStatus !== 'pass') ||
     ptrStatus === 'fail'
   ) {
     healthStatus = 'auth_incomplete';
@@ -696,6 +839,7 @@ function deriveDomainHealthSummary(
   return {
     ...domain,
     healthStatus,
+    independentStatus,
     spfStatus,
     dkimStatus,
     dmarcStatus,
@@ -785,16 +929,41 @@ export function createDomainsRouter(deps: {
   jwtSecret: string;
   dnsAdapter?: DnsLookupAdapter;
   mtaSync?: MtaDomainSyncClient;
+  verifyRateLimitPerMin?: number;
 }): Router {
   const router = Router();
   const auth = requireAuth(deps.jwtSecret);
   const dnsAdapter = deps.dnsAdapter ?? createNodeDnsAdapter(Number(process.env.DNS_CHECK_TIMEOUT_MS || 3500));
   const mtaSync = deps.mtaSync;
+  const verifyRateLimitPerMin =
+    deps.verifyRateLimitPerMin ?? Number(process.env.DOMAIN_VERIFY_RATE_LIMIT || (process.env.NODE_ENV === 'production' ? 20 : 120));
+  const verifyRateWindows = new Map<string, { count: number; resetAt: number }>();
+  const scheduledAsyncJobs = new Set<string>();
+
+  function enforceVerifyRateLimit(orgId: string): void {
+    if (verifyRateLimitPerMin <= 0) return;
+    const now = Date.now();
+    const cur = verifyRateWindows.get(orgId);
+    if (!cur || cur.resetAt <= now) {
+      verifyRateWindows.set(orgId, { count: 1, resetAt: now + 60_000 });
+      return;
+    }
+    if (cur.count >= verifyRateLimitPerMin) {
+      throw new AppError(429, 'RATE_LIMITED', 'Too many DNS verification requests. Please wait a minute and retry.');
+    }
+    cur.count += 1;
+  }
 
   async function executeDiagnosticsForDomain(
     domain: DomainRecord,
     triggerSource: DomainDnsJobRecord['triggerSource'],
-    mtaLoadedSelectors?: string[]
+    mtaLoadedSelectors?: string[],
+    options?: {
+      bypassCache?: boolean;
+      expectedVersion?: number;
+      actorUserId?: string | null;
+      actorIp?: string | null;
+    }
   ): Promise<{ report: FullDomainDnsDiagnostics; historyItem: DomainDnsCheckHistoryItem | null; updatedDomain: DomainRecord }> {
     const keys = deps.store.listDkimKeys ? await deps.store.listDkimKeys(domain.id) : [];
     const report = await runFullDomainDiagnostics(
@@ -804,7 +973,8 @@ export function createDomainsRouter(deps: {
         mtaLoadedSelectors,
       },
       dnsAdapter,
-      getInfraDnsConfig()
+      getInfraDnsConfig(),
+      options?.bypassCache ? { bypassCache: true } : {}
     );
 
     if (report.ownershipMatched && !domain.ownershipVerifiedAt) {
@@ -812,14 +982,14 @@ export function createDomainsRouter(deps: {
     }
 
     const historyItem = deps.store.recordDnsCheckResult
-      ? await deps.store.recordDnsCheckResult(domain.id, report)
+      ? await deps.store.recordDnsCheckResult(domain.id, report, options?.expectedVersion)
       : null;
 
     const updatedDomain = (await deps.store.getDomain(domain.organizationId, domain.id)) ?? domain;
-    if (triggerSource === 'verify' && report.ownershipMatched) {
+    if (triggerSource === 'verify' && report.ownershipMatched && !domain.ownershipVerifiedAt) {
       await deps.store.recordDomainAudit?.({
-        actorUserId: null,
-        actorIp: null,
+        actorUserId: options?.actorUserId ?? null,
+        actorIp: options?.actorIp ?? null,
         organizationId: domain.organizationId,
         domainId: domain.id,
         action: 'domain.verified',
@@ -847,6 +1017,8 @@ export function createDomainsRouter(deps: {
     const summary = {
       total: enrichedAll.length,
       verified: enrichedAll.filter((d) => Boolean(d.ownershipVerifiedAt)).length,
+      authHealthy: enrichedAll.filter((d) => d.healthStatus === 'verified').length,
+      authIncomplete: enrichedAll.filter((d) => d.healthStatus === 'auth_incomplete').length,
       dnsIssues: enrichedAll.filter(
         (d) => d.healthStatus === 'dns_misconfigured' || d.healthStatus === 'auth_incomplete'
       ).length,
@@ -1011,15 +1183,22 @@ export function createDomainsRouter(deps: {
     const orgId = req.auth?.orgId;
     const domainId = String(req.params.domainId ?? '');
     if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
+    enforceVerifyRateLimit(orgId);
     const domain = await deps.store.getDomain(orgId, domainId);
     if (!domain) throw new AppError(404, 'NOT_FOUND', 'Domain not found');
+
+    const bypassCache = Boolean((req.body as { bypassCache?: boolean } | undefined)?.bypassCache) || req.query.bypassCache === 'true';
 
     if (deps.store.ensureInitialDkimKey) {
       await deps.store.ensureInitialDkimKey(domain.id, domain.domainName, domain.activeDkimSelector ?? 'mp1');
     }
     const mtaStatus = mtaSync ? await mtaSync.getDkimStatus().catch(() => null) : null;
     const mtaLoaded = mtaStatus?.activeSelectors?.[domain.domainName.toLowerCase()];
-    const { report, updatedDomain } = await executeDiagnosticsForDomain(domain, 'verify', mtaLoaded);
+    const { report, updatedDomain } = await executeDiagnosticsForDomain(domain, 'verify', mtaLoaded, {
+      bypassCache,
+      actorUserId: req.auth?.sub ?? null,
+      actorIp: req.ip ?? null,
+    });
 
     const ownershipRec = report.records.find((r) => r.id === 'ownership');
     res.json({
@@ -1037,24 +1216,69 @@ export function createDomainsRouter(deps: {
     });
   });
 
+  router.post('/domains/:domainId/verify-record', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
+    const orgId = req.auth?.orgId;
+    const domainId = String(req.params.domainId ?? '');
+    if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
+    enforceVerifyRateLimit(orgId);
+    const domain = await deps.store.getDomain(orgId, domainId);
+    if (!domain) throw new AppError(404, 'NOT_FOUND', 'Domain not found');
+
+    const parsed = verifyRecordRequestSchema.parse(req.body ?? {});
+    const mtaStatus = mtaSync ? await mtaSync.getDkimStatus().catch(() => null) : null;
+    const mtaLoaded = mtaStatus?.activeSelectors?.[domain.domainName.toLowerCase()];
+    const { report, updatedDomain } = await executeDiagnosticsForDomain(domain, 'manual', mtaLoaded, {
+      bypassCache: parsed.bypassCache ?? true,
+      actorUserId: req.auth?.sub ?? null,
+      actorIp: req.ip ?? null,
+    });
+
+    const record = report.records.find((r) => r.id === parsed.recordId || r.category === parsed.recordId);
+    if (!record) {
+      throw new AppError(404, 'RECORD_NOT_FOUND', `No DNS check found for record "${parsed.recordId}"`);
+    }
+
+    res.json({
+      domain: updatedDomain,
+      record,
+      diagnostics: report,
+    });
+  });
+
   router.post('/domains/:domainId/diagnostics', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
     const orgId = req.auth?.orgId;
     const domainId = String(req.params.domainId ?? '');
     if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
+    enforceVerifyRateLimit(orgId);
     const domain = await deps.store.getDomain(orgId, domainId);
     if (!domain) throw new AppError(404, 'NOT_FOUND', 'Domain not found');
 
-    const asyncMode = req.query.async === 'true' || (req.body as { async?: boolean } | undefined)?.async === true;
+    const bodyParsed = runDiagnosticsRequestSchema.parse(req.body ?? {});
+    const asyncMode = req.query.async === 'true' || bodyParsed.async === true;
+    const checkType = bodyParsed.checkType ?? (req.query.reverify === 'true' ? 'reverify' : 'diagnostics');
+    const bypassCache = bodyParsed.bypassCache ?? checkType === 'reverify';
+
     const mtaStatus = mtaSync ? await mtaSync.getDkimStatus().catch(() => null) : null;
     const mtaLoaded = mtaStatus?.activeSelectors?.[domain.domainName.toLowerCase()];
 
     if (asyncMode && deps.store.enqueueDnsJob && deps.store.updateDnsJob) {
-      const job = await deps.store.enqueueDnsJob(orgId, domain.id, 'manual', req.auth?.sub ?? null);
+      const job = await deps.store.enqueueDnsJob(orgId, domain.id, 'manual', req.auth?.sub ?? null, { checkType });
+      if (job.status === 'running' || scheduledAsyncJobs.has(job.id)) {
+        return res.status(202).json({ job, deduplicated: true });
+      }
+      scheduledAsyncJobs.add(job.id);
       setImmediate(() => {
         void (async () => {
           try {
+            const latestJob = deps.store.getDnsJob ? await deps.store.getDnsJob(orgId, domain.id, job.id) : job;
+            if (latestJob?.status === 'cancelled') return;
             await deps.store.updateDnsJob!(job.id, { status: 'running' });
-            const { historyItem } = await executeDiagnosticsForDomain(domain, 'manual', mtaLoaded);
+            const { historyItem } = await executeDiagnosticsForDomain(domain, 'manual', mtaLoaded, {
+              bypassCache,
+              ...(job.checkVersion !== null && job.checkVersion !== undefined ? { expectedVersion: job.checkVersion } : {}),
+              actorUserId: req.auth?.sub ?? null,
+              actorIp: req.ip ?? null,
+            });
             await deps.store.updateDnsJob!(job.id, {
               status: 'completed',
               ...(historyItem ? { resultCheckId: historyItem.id } : {}),
@@ -1064,6 +1288,8 @@ export function createDomainsRouter(deps: {
               status: 'failed',
               errorMessage: err instanceof Error ? err.message : String(err),
             });
+          } finally {
+            scheduledAsyncJobs.delete(job.id);
           }
         })();
       });
@@ -1071,12 +1297,17 @@ export function createDomainsRouter(deps: {
     }
 
     const job = deps.store.enqueueDnsJob
-      ? await deps.store.enqueueDnsJob(orgId, domain.id, 'manual', req.auth?.sub ?? null)
+      ? await deps.store.enqueueDnsJob(orgId, domain.id, 'manual', req.auth?.sub ?? null, { checkType })
       : null;
     if (job && deps.store.updateDnsJob) {
       await deps.store.updateDnsJob(job.id, { status: 'running' });
     }
-    const { report, historyItem, updatedDomain } = await executeDiagnosticsForDomain(domain, 'manual', mtaLoaded);
+    const { report, historyItem, updatedDomain } = await executeDiagnosticsForDomain(domain, 'manual', mtaLoaded, {
+      bypassCache,
+      ...(job?.checkVersion !== null && job?.checkVersion !== undefined ? { expectedVersion: job.checkVersion } : {}),
+      actorUserId: req.auth?.sub ?? null,
+      actorIp: req.ip ?? null,
+    });
     if (job && deps.store.updateDnsJob) {
       await deps.store.updateDnsJob(job.id, {
         status: 'completed',
@@ -1084,6 +1315,17 @@ export function createDomainsRouter(deps: {
       });
     }
     return res.json({ domain: updatedDomain, diagnostics: report, check: historyItem, job });
+  });
+
+  router.post('/domains/:domainId/diagnostics/:jobId/cancel', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
+    const orgId = req.auth?.orgId;
+    const domainId = String(req.params.domainId ?? '');
+    const jobId = String(req.params.jobId ?? '');
+    if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
+    if (!deps.store.cancelDnsJob) throw new AppError(404, 'NOT_FOUND', 'DNS job cancellation not supported');
+    const job = await deps.store.cancelDnsJob(orgId, domainId, jobId);
+    if (!job) throw new AppError(404, 'NOT_FOUND', 'DNS job not found');
+    res.json({ job });
   });
 
   router.get('/domains/:domainId/diagnostics/:jobId', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
@@ -1194,6 +1436,25 @@ export function createDomainsRouter(deps: {
     if (!before) throw new AppError(404, 'NOT_FOUND', 'Domain not found');
 
     const patch = updateDomainSettingsSchema.parse(req.body);
+    if (patch.sendingEnabled === true && !before.sendingEnabled) {
+      if (before.isSuspended) {
+        throw new AppError(409, 'DOMAIN_SUSPENDED', 'Cannot enable outbound sending while domain is suspended.');
+      }
+      if (!before.ownershipVerifiedAt) {
+        throw new AppError(409, 'OWNERSHIP_REQUIRED', 'Verify domain ownership TXT record before enabling outbound sending.');
+      }
+      const latestCheck = deps.store.listDnsCheckHistory ? (await deps.store.listDnsCheckHistory(domainId, 1))[0] : undefined;
+      if (latestCheck && (latestCheck.spfStatus === 'fail' || latestCheck.dkimStatus === 'fail')) {
+        throw new AppError(
+          409,
+          'DNS_AUTH_REQUIRED',
+          'Outbound sending requires valid SPF and DKIM DNS records. Fix failing authentication checks and re-verify DNS.'
+        );
+      }
+    }
+    if (patch.hostingEnabled === true && !before.hostingEnabled && before.isSuspended) {
+      throw new AppError(409, 'DOMAIN_SUSPENDED', 'Cannot enable inbound hosting while domain is suspended.');
+    }
     const domain = await deps.store.updateSettings(orgId, domainId, {
       ...(patch.hostingEnabled !== undefined ? { hostingEnabled: patch.hostingEnabled } : {}),
       ...(patch.sendingEnabled !== undefined ? { sendingEnabled: patch.sendingEnabled } : {}),

@@ -8,6 +8,7 @@ import type {
   EmailEventType,
   SuppressionReason,
 } from '@mail/shared-types';
+import { normalizeDomainName } from '@mail/validation';
 import type { Pool } from 'pg';
 import { hashPasswordArgon2id, hashTokenSha256 } from '../auth/security.js';
 import { AppError } from '../middleware/error-handler.js';
@@ -374,7 +375,9 @@ export class PgDomainStore implements DomainStore {
   constructor(private readonly pool: Pool) {}
 
   private static readonly DOMAIN_COLS = `
-    d.id::text, d.organization_id::text, d.domain_name::text, d.verification_token, d.ownership_verified_at,
+    d.id::text, d.organization_id::text, d.domain_name::text, d.verification_token,
+    d.verification_token_created_at, d.verification_token_expires_at, d.verification_version,
+    d.ownership_verified_at,
     d.sending_enabled, d.hosting_enabled, d.is_suspended, d.suspension_reason,
     COALESCE((SELECT selector FROM dkim_keys k WHERE k.domain_id = d.id AND k.status = 'active' ORDER BY k.created_at DESC LIMIT 1), d.active_dkim_selector, 'mp1') AS active_selector,
     d.dkim_policy,
@@ -388,11 +391,16 @@ export class PgDomainStore implements DomainStore {
   private mapDomain(r: Record<string, unknown>): DomainRecord {
     const policy = String(r.dmarc_policy ?? 'none');
     const mtaSts = String(r.mta_sts_mode ?? 'none');
+    const tokenCreatedAt = isoOrNull(r.verification_token_created_at as Date | string | null);
+    const tokenExpiresAt = isoOrNull(r.verification_token_expires_at as Date | string | null);
     return {
       id: String(r.id),
       organizationId: String(r.organization_id),
       domainName: String(r.domain_name).toLowerCase(),
       verificationToken: String(r.verification_token),
+      ...(tokenCreatedAt ? { verificationTokenCreatedAt: tokenCreatedAt } : {}),
+      ...(tokenExpiresAt !== undefined ? { verificationTokenExpiresAt: tokenExpiresAt } : {}),
+      verificationVersion: Number(r.verification_version ?? 0),
       ownershipVerifiedAt: isoOrNull(r.ownership_verified_at as Date | string | null),
       sendingEnabled: Boolean(r.sending_enabled),
       hostingEnabled: Boolean(r.hosting_enabled),
@@ -462,8 +470,8 @@ export class PgDomainStore implements DomainStore {
     sendingEnabled: boolean;
     hostingEnabled: boolean;
   }): Promise<DomainRecord> {
-    const normalized = input.domainName.trim().toLowerCase();
-    const token = `mp-verify-${randomBytes(12).toString('hex')}`;
+    const normalized = normalizeDomainName(input.domainName);
+    const token = `mailplat-verify=${randomBytes(16).toString('hex')}`;
     const id = uuidv7();
     const defaultSel = (process.env.DKIM_SELECTOR || 'mp1').trim().toLowerCase() || 'mp1';
     const generated = generateDomainDkimKeyPair(normalized, defaultSel, 'rsa2048');
@@ -473,8 +481,8 @@ export class PgDomainStore implements DomainStore {
     try {
       await client.query('BEGIN');
       await client.query(
-        `INSERT INTO domains (id, organization_id, domain_name, verification_token, sending_enabled, hosting_enabled, active_dkim_selector, dmarc_rua, dkim_policy)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'required')`,
+        `INSERT INTO domains (id, organization_id, domain_name, verification_token, verification_token_created_at, verification_token_expires_at, sending_enabled, hosting_enabled, active_dkim_selector, dmarc_rua, dkim_policy)
+         VALUES ($1, $2, $3, $4, NOW(), NOW() + INTERVAL '7 days', $5, $6, $7, $8, 'required')`,
         [id, input.organizationId, normalized, token, input.sendingEnabled, input.hostingEnabled, defaultSel, `mailto:dmarc@${normalized}`]
       );
       await client.query(
@@ -529,11 +537,14 @@ export class PgDomainStore implements DomainStore {
   }
 
   async regenerateVerificationToken(orgId: string, domainId: string): Promise<DomainRecord | null> {
-    const token = `mp-verify-${randomBytes(12).toString('hex')}`;
+    const token = `mailplat-verify=${randomBytes(16).toString('hex')}`;
     await this.pool.query(
       `UPDATE domains
           SET verification_token = $3,
+              verification_token_created_at = NOW(),
+              verification_token_expires_at = NOW() + INTERVAL '7 days',
               ownership_verified_at = NULL,
+              ownership_status = 'pending',
               updated_at = NOW()
         WHERE organization_id = $1 AND id = $2`,
       [orgId, domainId, token]
@@ -838,42 +849,68 @@ export class PgDomainStore implements DomainStore {
 
   async recordDnsCheckResult(
     domainId: string,
-    report: FullDomainDnsDiagnostics
+    report: FullDomainDnsDiagnostics,
+    expectedVersion?: number
   ): Promise<DomainDnsCheckHistoryItem> {
     const prev = await this.listDnsCheckHistory(domainId, 1);
     const changes = diffDnsSnapshots(prev[0]?.records, report.records);
     const id = uuidv7();
     const detailsPayload = {
       healthStatus: report.healthStatus,
+      independentStatus: report.independentStatus,
       ownershipMatched: report.ownershipMatched,
       changes,
       records: report.records,
     };
 
-    await this.pool.query(
-      `INSERT INTO domain_dns_checks (id, domain_id, spf_status, dkim_status, dmarc_status, mx_status, ptr_status, details, checked_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)`,
+    const upd = await this.pool.query(
+      `UPDATE domains
+          SET verification_version = verification_version + 1,
+              last_dns_checked_at = $2,
+              last_auth_passed_at = CASE WHEN $3 = 'pass' AND $4 = 'pass' THEN $2 ELSE last_auth_passed_at END,
+              ownership_status = $5,
+              auth_health_status = $6,
+              sending_readiness = $7,
+              inbound_readiness = $8,
+              updated_at = NOW()
+        WHERE id = $1
+          AND ($9::bigint IS NULL OR verification_version <= $9::bigint)
+        RETURNING verification_version`,
       [
-        id,
         domainId,
+        report.checkedAt,
         report.spfStatus,
         report.dkimStatus,
-        report.dmarcStatus,
-        report.mxStatus,
-        report.ptrStatus,
-        JSON.stringify(detailsPayload),
-        report.checkedAt,
+        report.independentStatus.ownershipStatus,
+        report.independentStatus.authHealthStatus,
+        report.independentStatus.sendingReadiness,
+        report.independentStatus.inboundReadiness,
+        expectedVersion ?? null,
       ]
     );
 
-    await this.pool.query(
-      `UPDATE domains
-          SET last_dns_checked_at = $2,
-              last_auth_passed_at = CASE WHEN $3 = 'pass' AND $4 = 'pass' THEN $2 ELSE last_auth_passed_at END,
-              updated_at = NOW()
-        WHERE id = $1`,
-      [domainId, report.checkedAt, report.spfStatus, report.dkimStatus]
-    );
+    const isStale = (upd.rowCount ?? 0) === 0;
+    const finalChanges = isStale
+      ? [...changes, '(stale background check ignored for domain summary)']
+      : changes;
+
+    if (!isStale) {
+      await this.pool.query(
+        `INSERT INTO domain_dns_checks (id, domain_id, spf_status, dkim_status, dmarc_status, mx_status, ptr_status, details, checked_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)`,
+        [
+          id,
+          domainId,
+          report.spfStatus,
+          report.dkimStatus,
+          report.dmarcStatus,
+          report.mxStatus,
+          report.ptrStatus,
+          JSON.stringify({ ...detailsPayload, changes: finalChanges }),
+          report.checkedAt,
+        ]
+      );
+    }
 
     return {
       id,
@@ -884,7 +921,7 @@ export class PgDomainStore implements DomainStore {
       mxStatus: report.mxStatus,
       ptrStatus: report.ptrStatus,
       checkedAt: report.checkedAt,
-      changes,
+      changes: finalChanges,
       records: report.records,
     };
   }
@@ -919,16 +956,49 @@ export class PgDomainStore implements DomainStore {
     orgId: string,
     domainId: string,
     triggerSource: DomainDnsJobRecord['triggerSource'],
-    requestedBy?: string | null
+    requestedBy?: string | null,
+    options?: { checkType?: 'verify' | 'diagnostics' | 'reverify' | 'record'; targetRecordId?: string | null }
   ): Promise<DomainDnsJobRecord> {
+    const checkType = options?.checkType ?? 'diagnostics';
+    const existing = await this.pool.query(
+      `SELECT id::text, organization_id::text, domain_id::text, status, trigger_source,
+              check_type, target_record_id, check_version,
+              result_check_id::text, error_message, created_at, started_at, completed_at
+         FROM domain_dns_jobs
+        WHERE organization_id = $1 AND domain_id = $2 AND check_type = $3 AND status IN ('queued', 'running')
+        ORDER BY created_at DESC
+        LIMIT 1`,
+      [orgId, domainId, checkType]
+    );
+    if (existing.rows[0]) {
+      const r = existing.rows[0];
+      return {
+        id: String(r.id),
+        organizationId: String(r.organization_id),
+        domainId: String(r.domain_id),
+        status: r.status as DomainDnsJobRecord['status'],
+        triggerSource: r.trigger_source as DomainDnsJobRecord['triggerSource'],
+        checkType: (r.check_type as DomainDnsJobRecord['checkType']) ?? 'diagnostics',
+        targetRecordId: (r.target_record_id as string | null) ?? null,
+        checkVersion: r.check_version !== null && r.check_version !== undefined ? Number(r.check_version) : null,
+        resultCheckId: (r.result_check_id as string | null) ?? null,
+        errorMessage: (r.error_message as string | null) ?? null,
+        createdAt: iso(r.created_at as Date | string),
+        startedAt: isoOrNull(r.started_at as Date | string | null),
+        completedAt: isoOrNull(r.completed_at as Date | string | null),
+      };
+    }
+
     const id = uuidv7();
     const uuidRx = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const reqUser = requestedBy && uuidRx.test(requestedBy) ? requestedBy : null;
+    const domRes = await this.pool.query(`SELECT verification_version FROM domains WHERE id = $1 LIMIT 1`, [domainId]);
+    const checkVersion = Number(domRes.rows[0]?.verification_version ?? 0);
     const res = await this.pool.query(
-      `INSERT INTO domain_dns_jobs (id, organization_id, domain_id, status, trigger_source, requested_by)
-       VALUES ($1, $2, $3, 'queued', $4, $5)
+      `INSERT INTO domain_dns_jobs (id, organization_id, domain_id, status, trigger_source, requested_by, check_type, target_record_id, check_version)
+       VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8)
        RETURNING created_at`,
-      [id, orgId, domainId, triggerSource, reqUser]
+      [id, orgId, domainId, triggerSource, reqUser, checkType, options?.targetRecordId ?? null, checkVersion]
     );
     return {
       id,
@@ -936,6 +1006,9 @@ export class PgDomainStore implements DomainStore {
       domainId,
       status: 'queued',
       triggerSource,
+      checkType,
+      targetRecordId: options?.targetRecordId ?? null,
+      checkVersion,
       resultCheckId: null,
       errorMessage: null,
       createdAt: iso(res.rows[0].created_at as Date | string),
@@ -952,12 +1025,22 @@ export class PgDomainStore implements DomainStore {
       `UPDATE domain_dns_jobs
           SET status = $2,
               started_at = CASE WHEN $2 = 'running' THEN COALESCE(started_at, NOW()) ELSE started_at END,
-              completed_at = CASE WHEN $2 IN ('completed', 'failed') THEN NOW() ELSE completed_at END,
+              completed_at = CASE WHEN $2 IN ('completed', 'failed', 'cancelled') THEN NOW() ELSE completed_at END,
               result_check_id = COALESCE($3, result_check_id),
               error_message = COALESCE($4, error_message)
-        WHERE id = $1`,
+        WHERE id = $1 AND status != 'cancelled'`,
       [jobId, patch.status, patch.resultCheckId ?? null, patch.errorMessage ?? null]
     );
+  }
+
+  async cancelDnsJob(orgId: string, domainId: string, jobId: string): Promise<DomainDnsJobRecord | null> {
+    await this.pool.query(
+      `UPDATE domain_dns_jobs
+          SET status = 'cancelled', completed_at = NOW()
+        WHERE organization_id = $1 AND domain_id = $2 AND id = $3 AND status = 'queued'`,
+      [orgId, domainId, jobId]
+    );
+    return this.getDnsJob(orgId, domainId, jobId);
   }
 
   async getDnsJob(orgId: string, domainId: string, jobId: string): Promise<DomainDnsJobRecord | null> {

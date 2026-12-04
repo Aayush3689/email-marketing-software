@@ -7,16 +7,46 @@ export const emailAddressSchema = z
   .max(320)
   .email('Invalid email address');
 
+const DOMAIN_LABEL_RX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const IPV4_LITERAL_RX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/**
+ * Normalizes a user-supplied domain name:
+ * - trims whitespace
+ * - strips trailing dots
+ * - converts internationalized domain names (IDN) to Punycode ASCII via URL parsing
+ * - lowercases
+ */
+export function normalizeDomainName(raw: string): string {
+  const trimmed = raw.trim().replace(/\.+$/, '');
+  if (!trimmed || /[\s/\\:?#@[\]]/.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  try {
+    const parsed = new URL(`https://${trimmed}`);
+    return parsed.hostname.replace(/\.+$/, '').toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+export function isValidNormalizedDomain(domain: string): boolean {
+  if (!domain || domain.length < 3 || domain.length > 253) return false;
+  if (IPV4_LITERAL_RX.test(domain) || domain.includes(':')) return false;
+  const labels = domain.split('.');
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!DOMAIN_LABEL_RX.test(label)) return false;
+  }
+  const tld = labels[labels.length - 1] ?? '';
+  if (!/^(?:[a-z]{2,63}|xn--[a-z0-9]{2,59})$/.test(tld)) return false;
+  return true;
+}
+
 export const domainNameSchema = z
   .string()
-  .trim()
-  .toLowerCase()
-  .min(3)
-  .max(253)
-  .regex(
-    /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/,
-    'Invalid domain name'
-  );
+  .transform(normalizeDomainName)
+  .refine(isValidNormalizedDomain, 'Invalid domain name (use a valid root or subdomain like example.com or mail.example.com)');
 
 const noCrlf = (val: string) => !/[\r\n\0]/.test(val);
 
@@ -118,8 +148,19 @@ export const updateDomainSettingsSchema = z.object({
 export type UpdateDomainSettingsRequest = z.infer<typeof updateDomainSettingsSchema>;
 
 export const deleteDomainSchema = z.object({
-  confirmDomainName: z.string().trim().toLowerCase().min(3).max(253),
+  confirmDomainName: z.string().transform(normalizeDomainName).pipe(z.string().min(3).max(253)),
   confirmCleanup: z.boolean().default(false),
+});
+
+export const verifyRecordRequestSchema = z.object({
+  recordId: z.string().trim().min(1).max(64),
+  bypassCache: z.boolean().optional(),
+});
+
+export const runDiagnosticsRequestSchema = z.object({
+  async: z.boolean().optional(),
+  checkType: z.enum(['verify', 'diagnostics', 'reverify']).optional(),
+  bypassCache: z.boolean().optional(),
 });
 
 export const createTagSchema = z.object({

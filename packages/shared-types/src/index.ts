@@ -403,6 +403,39 @@ export type DomainHealthStatus =
 
 export type DnsCheckState = 'pass' | 'warn' | 'fail' | 'unchecked';
 
+export type DnsErrorCode =
+  | 'OK'
+  | 'NXDOMAIN'
+  | 'NODATA'
+  | 'SERVFAIL'
+  | 'REFUSED'
+  | 'TIMEOUT'
+  | 'DNSSEC_FAILED'
+  | 'INVALID_FORMAT'
+  | 'MISMATCH'
+  | 'LIMIT_EXCEEDED';
+
+export type DomainOwnershipState =
+  | 'pending'
+  | 'checking'
+  | 'verified'
+  | 'warning'
+  | 'failed'
+  | 'expired'
+  | 'unknown';
+
+export type DomainAuthHealthState = 'verified' | 'warning' | 'failed' | 'not_configured' | 'unknown';
+export type DomainReadinessState = 'ready' | 'warning' | 'blocked' | 'not_configured' | 'not_ready';
+
+export interface DomainIndependentStatus {
+  ownershipStatus: DomainOwnershipState;
+  dnsVerificationStatus: DnsCheckState;
+  authHealthStatus: DomainAuthHealthState;
+  sendingReadiness: DomainReadinessState;
+  inboundReadiness: DomainReadinessState;
+  securityPosture: 'strong' | 'standard' | 'advisory';
+}
+
 export interface DnsRecordEvaluation {
   id: string;
   category:
@@ -428,6 +461,13 @@ export interface DnsRecordEvaluation {
   propagationStatus: 'propagated' | 'partial' | 'not_found' | 'error' | 'unchecked';
   resolver: string;
   error: string | null;
+  errorCode?: DnsErrorCode | null;
+  ttl?: number | null;
+  cached?: boolean;
+  latencyMs?: number;
+  purpose?: string;
+  priority?: number;
+  recommendedAction?: string;
   remediation: string;
   checkedAt: string | null;
 }
@@ -510,4 +550,17 @@ export interface DomainHostingSummary {
   }>;
   lastInboundAt: string | null;
   inboundErrors30d: number;
+}
+
+export interface DnsRecordDescriptor {
+  id: string;
+  section: 'ownership' | 'outbound' | 'inbound' | 'sending_ip' | 'security';
+  type: 'TXT' | 'MX' | 'A' | 'AAAA' | 'PTR' | 'CNAME' | 'HTTPS';
+  host: string;
+  relativeHost: string;
+  value: string;
+  priority?: number;
+  ttl: number;
+  required: boolean;
+  purpose: string;
 }

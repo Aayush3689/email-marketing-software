@@ -13,7 +13,9 @@ import type {
   DomainDnsCheckHistoryItem,
   DomainHealthStatus,
   DomainHostingSummary,
+  DomainIndependentStatus,
   DomainNotification,
+  DnsRecordDescriptor,
   EmailEventType,
   EmailSequenceItem,
   EmailTemplateBlock,
@@ -173,8 +175,11 @@ export interface DomainItem {
   bimiVmcUrl?: string | null;
   lastDnsCheckedAt?: string | null;
   lastAuthPassedAt?: string | null;
+  verificationTokenCreatedAt?: string;
+  verificationTokenExpiresAt?: string | null;
   createdAt: string;
   healthStatus?: DomainHealthStatus;
+  independentStatus?: DomainIndependentStatus;
   spfStatus?: DnsCheckState;
   dkimStatus?: DnsCheckState;
   dmarcStatus?: DnsCheckState;
@@ -187,6 +192,8 @@ export interface DomainItem {
 export interface DomainListSummary {
   total: number;
   verified: number;
+  authHealthy?: number;
+  authIncomplete?: number;
   dnsIssues: number;
   sendingEnabled: number;
   hostingEnabled: number;
@@ -457,22 +464,60 @@ export const api = {
   },
   getDomain: (id: string) => apiFetch<DomainDetailResponse>(`/v1/domains/${id}`),
   createDomain: (body: { domainName: string; sendingEnabled: boolean; hostingEnabled: boolean }) =>
-    apiFetch<{ domain: DomainItem }>('/v1/domains', { method: 'POST', body: JSON.stringify(body) }),
-  verifyDomain: (id: string) =>
-    apiFetch<{ domain: DomainItem; verified: boolean; ownershipMatched?: boolean; message?: string }>(
-      `/v1/domains/${id}/verify`,
-      { method: 'POST' }
+    apiFetch<{ domain: DomainItem; dnsRecords?: DnsRecordDescriptor[]; dkimKeys?: DkimKeySummary[] }>('/v1/domains', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  verifyDomain: (id: string, bypassCache = false) =>
+    apiFetch<{
+      domain: DomainItem;
+      verified: boolean;
+      ownershipMatched?: boolean;
+      diagnostics?: { records: DnsRecordEvaluation[]; healthStatus: DomainHealthStatus };
+      dnsRecords?: DnsRecordDescriptor[];
+      message?: string;
+    }>(`/v1/domains/${id}/verify${bypassCache ? '?bypassCache=true' : ''}`, { method: 'POST', body: JSON.stringify({ bypassCache }) }),
+  verifyDomainRecord: (id: string, recordId: string, bypassCache = true) =>
+    apiFetch<{ domain: DomainItem; record: DnsRecordEvaluation; diagnostics: { records: DnsRecordEvaluation[] } }>(
+      `/v1/domains/${id}/verify-record`,
+      { method: 'POST', body: JSON.stringify({ recordId, bypassCache }) }
     ),
-  runDomainDiagnostics: (id: string, asyncMode = false) =>
+  runDomainDiagnostics: (
+    id: string,
+    asyncMode = false,
+    options?: { checkType?: 'verify' | 'diagnostics' | 'reverify'; bypassCache?: boolean }
+  ) =>
     apiFetch<{
       domain?: DomainItem;
       check?: DomainDnsCheckHistoryItem;
-      job?: { id: string; status: 'queued' | 'running' | 'completed' | 'failed'; resultCheckId: string | null; errorMessage: string | null };
-    }>(`/v1/domains/${id}/diagnostics${asyncMode ? '?async=true' : ''}`, { method: 'POST' }),
+      deduplicated?: boolean;
+      job?: {
+        id: string;
+        status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+        resultCheckId: string | null;
+        errorMessage: string | null;
+      };
+    }>(`/v1/domains/${id}/diagnostics${asyncMode ? '?async=true' : ''}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        async: asyncMode,
+        ...(options?.checkType ? { checkType: options.checkType } : {}),
+        ...(options?.bypassCache !== undefined ? { bypassCache: options.bypassCache } : {}),
+      }),
+    }),
   getDomainDiagnosticJob: (id: string, jobId: string) =>
-    apiFetch<{ job: { id: string; status: 'queued' | 'running' | 'completed' | 'failed'; resultCheckId: string | null; errorMessage: string | null } }>(
-      `/v1/domains/${id}/diagnostics/${jobId}`
-    ),
+    apiFetch<{
+      job: {
+        id: string;
+        status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+        resultCheckId: string | null;
+        errorMessage: string | null;
+      };
+    }>(`/v1/domains/${id}/diagnostics/${jobId}`),
+  cancelDomainDiagnosticJob: (id: string, jobId: string) =>
+    apiFetch<{ job: { id: string; status: string } }>(`/v1/domains/${id}/diagnostics/${jobId}/cancel`, {
+      method: 'POST',
+    }),
   regenerateDomainToken: (id: string) =>
     apiFetch<{ domain: DomainItem }>(`/v1/domains/${id}/regenerate-token`, { method: 'POST' }),
   rotateDomainDkim: (
