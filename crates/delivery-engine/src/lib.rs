@@ -266,7 +266,11 @@ where
     /// Returns a snapshot of all recorded stage latency timings.
     #[must_use]
     pub fn snapshot_timings(&self) -> Vec<DeliveryStageTiming> {
-        self.timings.lock().map(|g| g.clone()).unwrap_or_default()
+        if let Ok(g) = self.timings.lock() {
+            g.clone()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Spawns separate transactional and bulk worker pools, running until receivers close.
