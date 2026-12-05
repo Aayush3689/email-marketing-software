@@ -52,10 +52,11 @@ jobs:
           ROLLBACK_TAG: ${{ github.event.inputs.rollback_to_tag }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
-          IMAGE_REGISTRY: ghcr.io/${{ github.repository_owner }}/fastconnect
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           REL_TAG="${INPUT_RELEASE_TAG:-sha-${TARGET_SHA:0:12}}"
+          IMAGE_REGISTRY="ghcr.io/${REPO_OWNER,,}/fastconnect"
           ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes "${EC2_USER}@${EC2_HOST}" bash -s <<EOF
           set -euo pipefail
           cd "${DEPLOY_PATH}"

@@ -71,17 +71,17 @@ jobs:
     name: Build, Scan & Publish Immutable Images
     needs: [typescript, rust, migrations]
     runs-on: ubuntu-latest
-    env:
-      IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/fastconnect
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
 
-      - name: Compute immutable release tag
+      - name: Compute immutable lowercase image prefix and release tag
         id: meta
         run: |
           SHORT_SHA="${GITHUB_SHA::12}"
+          OWNER_LC="${GITHUB_REPOSITORY_OWNER,,}"
           echo "tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_prefix=ghcr.io/${OWNER_LC}/fastconnect" >> "$GITHUB_OUTPUT"
 
       - name: Login to GitHub Container Registry
         if: github.event_name == 'push'
@@ -94,6 +94,7 @@ jobs:
       - name: Build Docker images
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
+          IMAGE_PREFIX="${{ steps.meta.outputs.image_prefix }}"
           docker build -f infrastructure/docker/Dockerfile.node -t "${IMAGE_PREFIX}-node:${TAG}" .
           docker build -f infrastructure/docker/Dockerfile.frontend --build-arg WORKSPACE=@mail/web --build-arg APP_DIR=apps/web -t "${IMAGE_PREFIX}-web:${TAG}" .
           docker build -f infrastructure/docker/Dockerfile.frontend --build-arg WORKSPACE=@mail/webmail --build-arg APP_DIR=apps/mail -t "${IMAGE_PREFIX}-mail:${TAG}" .
@@ -102,18 +103,19 @@ jobs:
           docker build -f infrastructure/docker/Dockerfile.mail-engine -t "${IMAGE_PREFIX}-mta:${TAG}" .
 
       - name: Vulnerability scan (Trivy) on Node & MTA images
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: "${{ env.IMAGE_PREFIX }}-node:${{ steps.meta.outputs.tag }}"
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          severity: CRITICAL
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          IMAGE_PREFIX="${{ steps.meta.outputs.image_prefix }}"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasecurity/trivy:latest image \
+            --exit-code 1 --ignore-unfixed --severity CRITICAL "${IMAGE_PREFIX}-node:${TAG}"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasecurity/trivy:latest image \
+            --exit-code 1 --ignore-unfixed --severity CRITICAL "${IMAGE_PREFIX}-mta:${TAG}"
 
       - name: Push immutable SHA-tagged images
         if: github.event_name == 'push'
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
+          IMAGE_PREFIX="${{ steps.meta.outputs.image_prefix }}"
           for suffix in node web mail admin dovecot mta; do
             docker push "${IMAGE_PREFIX}-${suffix}:${TAG}"
           done
