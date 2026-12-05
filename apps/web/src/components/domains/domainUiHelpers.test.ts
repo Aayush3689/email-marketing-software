@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { DnsRecordDescriptor } from '@mail/shared-types';
-import { filterWizardDnsRecords, formatRelativeDnsHost } from './domainUiHelpers.js';
+import type { DnsProviderRegistryEntry, DnsRecordDescriptor } from '@mail/shared-types';
+import {
+  classifyProviderConnectFlow,
+  filterWizardDnsRecords,
+  formatRelativeDnsHost,
+} from './domainUiHelpers.js';
 
 describe('Domains onboarding UI helpers', () => {
   it('filters mandatory and recommended customer DNS records while excluding platform infrastructure records', () => {
@@ -92,5 +96,67 @@ describe('Domains onboarding UI helpers', () => {
     assert.equal(formatRelativeDnsHost('fastconnect.in', 'fastconnect.in'), '@');
     assert.equal(formatRelativeDnsHost('mp1._domainkey.fastconnect.in', 'fastconnect.in'), 'mp1._domainkey');
     assert.equal(formatRelativeDnsHost('other.example', 'fastconnect.in'), 'other.example');
+  });
+
+  it('selects OAuth, IAM delegation, guided credentials, or unavailable flow honestly per provider', () => {
+    const base: DnsProviderRegistryEntry = {
+      providerId: 'cloudflare',
+      displayName: 'Cloudflare',
+      tier: 1,
+      category: 'edge_cdn',
+      shortDescription: 'DNS',
+      authenticationType: 'scoped_token',
+      authBadgeLabel: 'OAuth / Token',
+      supportedAuthTypes: ['scoped_token', 'oauth'],
+      supportedCapabilities: {
+        supportsZoneListing: true,
+        supportsRecordList: true,
+        supportsTxtCreate: true,
+        supportsTxtUpdate: true,
+        supportsMxManage: true,
+        supportsCnameAAaaa: true,
+        supportsOAuth: true,
+        supportsBulkUpdates: false,
+        supportsChangeStatusPolling: false,
+        supportsProxyControl: true,
+        supportsDomainConnect: true,
+      },
+      oauthConfigured: true,
+      documentationUrl: 'https://developers.cloudflare.com',
+      requiredPermissions: [],
+      forbiddenPermissions: [],
+      connectionInstructions: [],
+      limitations: [],
+      implementationStatus: 'beta',
+      uiStatusLabel: 'Beta',
+      availabilityStatus: 'sandbox_required',
+      credentialFields: [],
+      nameserverPatterns: [],
+    };
+
+    assert.deepEqual(classifyProviderConnectFlow(base), { kind: 'oauth_primary', isConnectable: true });
+    assert.deepEqual(classifyProviderConnectFlow({ ...base, oauthConfigured: false }), {
+      kind: 'guided_credentials',
+      isConnectable: true,
+    });
+    assert.deepEqual(
+      classifyProviderConnectFlow({
+        ...base,
+        providerId: 'route53',
+        authenticationType: 'iam_role',
+        oauthConfigured: false,
+        supportedAuthTypes: ['iam_role'],
+      }),
+      { kind: 'delegated_iam', isConnectable: true }
+    );
+    assert.deepEqual(
+      classifyProviderConnectFlow({
+        ...base,
+        providerId: 'vercel',
+        implementationStatus: 'planned',
+        uiStatusLabel: 'Coming soon',
+      }),
+      { kind: 'unavailable', isConnectable: false }
+    );
   });
 });

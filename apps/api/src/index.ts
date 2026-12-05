@@ -142,6 +142,20 @@ const app = createApp({
   },
   dnsProviderStore,
   dnsAutoApplyEnabled: config.DNS_AUTO_APPLY_ENABLED,
+  dnsServerEnvironment:
+    config.DNS_PROVIDER_ENVIRONMENT ??
+    (config.NODE_ENV === 'production' ? 'production' : 'sandbox'),
+  dnsPublicAppUrl:
+    config.PUBLIC_APP_URL ??
+    config.CORS_ORIGINS.split(',')[0]?.trim() ??
+    'http://localhost:5173',
+  ...(config.DNS_OUTBOUND_PUBLIC_IP ? { dnsOutboundPublicIp: config.DNS_OUTBOUND_PUBLIC_IP } : {}),
+  ...(config.AWS_ROUTE53_TRUSTED_ACCOUNT_ID
+    ? { dnsRoute53TrustedAccountId: config.AWS_ROUTE53_TRUSTED_ACCOUNT_ID }
+    : {}),
+  ...(config.AWS_ROUTE53_CFN_TEMPLATE_URL
+    ? { dnsRoute53CfnTemplateUrl: config.AWS_ROUTE53_CFN_TEMPLATE_URL }
+    : {}),
 });
 
 const server = app.listen(config.API_PORT, config.API_HOST, () => {

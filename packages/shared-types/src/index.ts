@@ -659,13 +659,20 @@ export interface DnsProviderRegistryEntry {
   displayName: string;
   tier: 1 | 2 | 3;
   category: DnsProviderCategory;
+  shortDescription: string;
   authenticationType: DnsProviderAuthType;
+  authBadgeLabel: string;
   supportedAuthTypes: DnsProviderAuthType[];
   supportedCapabilities: DnsProviderCapabilities;
+  oauthConfigured?: boolean;
   documentationUrl: string;
+  credentialSetupUrl?: string;
+  requiredPermissions: string[];
+  forbiddenPermissions: string[];
   connectionInstructions: string[];
   limitations: string[];
   implementationStatus: DnsProviderImplementationStatus;
+  uiStatusLabel: 'Available' | 'Beta' | 'Coming soon' | 'Unsupported';
   availabilityStatus: 'available' | 'sandbox_required' | 'coming_soon' | 'unsupported';
   credentialFields: DnsProviderCredentialField[];
   nameserverPatterns: string[];
@@ -681,11 +688,28 @@ export interface DnsProviderConnectionSummary {
   environment: 'sandbox' | 'production';
   status: 'active' | 'expired' | 'revoked' | 'error';
   credentialFingerprint: string;
+  capabilities?: DnsProviderCapabilities;
+  boundZones?: Array<{
+    domainId: string;
+    domainName: string;
+    zoneName: string;
+    driftStatus: string;
+  }>;
   metadata?: Record<string, string>;
   lastValidatedAt: string | null;
   lastError: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface Route53DelegationTemplate {
+  trustedAccountId: string | null;
+  externalId: string;
+  roleNameSuggestion: string;
+  trustPolicyJson: string;
+  permissionsPolicyJson: string;
+  cloudFormationLaunchUrl: string | null;
+  consoleCreateRoleUrl: string;
 }
 
 export interface DnsProviderZone {

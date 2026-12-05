@@ -116,6 +116,33 @@ export interface CreateDnsAuditLogInput {
   verificationResult: string | null;
 }
 
+export interface DnsOAuthStateRecord {
+  id: string;
+  stateHash: string;
+  organizationId: string;
+  userId: string;
+  providerId: string;
+  domainId: string | null;
+  codeVerifier: string;
+  redirectUri: string;
+  returnTo: string;
+  expiresAt: string;
+  consumedAt: string | null;
+  createdAt: string;
+}
+
+export interface CreateDnsOAuthStateInput {
+  stateHash: string;
+  organizationId: string;
+  userId: string;
+  providerId: string;
+  domainId?: string | null;
+  codeVerifier: string;
+  redirectUri: string;
+  returnTo: string;
+  expiresAt: string;
+}
+
 export interface DnsProviderStore {
   createConnection(input: CreateDnsConnectionInput): Promise<StoredDnsProviderConnection>;
   getConnection(organizationId: string, connectionId: string): Promise<StoredDnsProviderConnection | null>;
@@ -128,6 +155,7 @@ export interface DnsProviderStore {
   deleteConnection(organizationId: string, connectionId: string): Promise<boolean>;
 
   getBindingByDomain(organizationId: string, domainId: string): Promise<DnsBindingSummary | null>;
+  listBindingsByOrganization(organizationId: string): Promise<DnsBindingSummary[]>;
   upsertBinding(input: UpsertDomainDnsBindingInput): Promise<DnsBindingSummary>;
   listAutoSyncBindings(limit?: number): Promise<Array<DnsBindingSummary & { organizationId: string }>>;
 
@@ -148,12 +176,18 @@ export interface DnsProviderStore {
 
   appendAuditLog(input: CreateDnsAuditLogInput): Promise<DnsOperationAuditItem>;
   listAuditLogsByDomain(organizationId: string, domainId: string, limit?: number): Promise<DnsOperationAuditItem[]>;
+
+  createOAuthState(input: CreateDnsOAuthStateInput): Promise<DnsOAuthStateRecord>;
+  consumeOAuthState(stateHash: string): Promise<DnsOAuthStateRecord | null>;
 }
 
 /**
  * Strips all encrypted blobs and converts stored connection into a safe API summary DTO.
  */
-export function toConnectionSummary(row: StoredDnsProviderConnection): DnsProviderConnectionSummary {
+export function toConnectionSummary(
+  row: StoredDnsProviderConnection,
+  boundZones?: DnsProviderConnectionSummary['boundZones']
+): DnsProviderConnectionSummary {
   const entry = getDnsProviderById(row.providerId);
   return {
     id: row.id,
@@ -165,6 +199,8 @@ export function toConnectionSummary(row: StoredDnsProviderConnection): DnsProvid
     environment: row.environment,
     status: row.status,
     credentialFingerprint: row.credentialFingerprint,
+    ...(entry ? { capabilities: entry.supportedCapabilities } : {}),
+    ...(boundZones ? { boundZones } : {}),
     metadata: row.metadata,
     lastValidatedAt: row.lastValidatedAt,
     lastError: row.lastError,
@@ -178,6 +214,7 @@ export class InMemoryDnsProviderStore implements DnsProviderStore {
   private readonly bindings = new Map<string, DnsBindingSummary & { organizationId: string }>();
   private readonly operations = new Map<string, DnsChangeOperationRecord & { idempotencyKey: string | null; nextVerifyAt: string | null }>();
   private readonly auditLogs: Array<DnsOperationAuditItem & { organizationId: string; domainId: string }> = [];
+  private readonly oauthStates = new Map<string, DnsOAuthStateRecord>();
 
   async createConnection(input: CreateDnsConnectionInput): Promise<StoredDnsProviderConnection> {
     const now = new Date().toISOString();
@@ -417,5 +454,44 @@ export class InMemoryDnsProviderStore implements DnsProviderStore {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, limit)
       .map(({ organizationId: _o, domainId: _d, ...dto }) => dto);
+  }
+
+  async listBindingsByOrganization(organizationId: string): Promise<DnsBindingSummary[]> {
+    return [...this.bindings.values()]
+      .filter((b) => b.organizationId === organizationId)
+      .map(({ organizationId: _org, ...summary }) => summary);
+  }
+
+  async createOAuthState(input: CreateDnsOAuthStateInput): Promise<DnsOAuthStateRecord> {
+    const record: DnsOAuthStateRecord = {
+      id: randomUUID(),
+      stateHash: input.stateHash,
+      organizationId: input.organizationId,
+      userId: input.userId,
+      providerId: input.providerId,
+      domainId: input.domainId ?? null,
+      codeVerifier: input.codeVerifier,
+      redirectUri: input.redirectUri,
+      returnTo: input.returnTo,
+      expiresAt: input.expiresAt,
+      consumedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.oauthStates.set(record.stateHash, record);
+    return record;
+  }
+
+  async consumeOAuthState(stateHash: string): Promise<DnsOAuthStateRecord | null> {
+    const row = this.oauthStates.get(stateHash);
+    if (!row || row.consumedAt !== null) return null;
+    if (Date.parse(row.expiresAt) <= Date.now()) {
+      return null;
+    }
+    const updated: DnsOAuthStateRecord = {
+      ...row,
+      consumedAt: new Date().toISOString(),
+    };
+    this.oauthStates.set(stateHash, updated);
+    return updated;
   }
 }

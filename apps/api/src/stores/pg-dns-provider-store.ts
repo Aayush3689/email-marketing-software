@@ -460,4 +460,92 @@ export class PgDnsProviderStore implements DnsProviderStore {
       createdAt: iso(r.created_at as Date | string),
     }));
   }
+
+  async listBindingsByOrganization(organizationId: string): Promise<DnsBindingSummary[]> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM domain_dns_bindings WHERE organization_id = $1`,
+      [organizationId]
+    );
+    return rows.map((r) => {
+      const { organizationId: _org, ...summary } = mapBindingRow(r);
+      return summary;
+    });
+  }
+
+  async createOAuthState(input: {
+    stateHash: string;
+    organizationId: string;
+    userId: string;
+    providerId: string;
+    domainId?: string | null;
+    codeVerifier: string;
+    redirectUri: string;
+    returnTo: string;
+    expiresAt: string;
+  }) {
+    const id = uuidv7();
+    const { rows } = await this.pool.query(
+      `INSERT INTO dns_oauth_states (
+         id, state_hash, organization_id, user_id, provider_id, domain_id,
+         code_verifier, redirect_uri, return_to, expires_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING *`,
+      [
+        id,
+        input.stateHash,
+        input.organizationId,
+        input.userId,
+        input.providerId,
+        input.domainId ?? null,
+        input.codeVerifier,
+        input.redirectUri,
+        input.returnTo,
+        input.expiresAt,
+      ]
+    );
+    const r = rows[0]!;
+    return {
+      id: String(r.id),
+      stateHash: String(r.state_hash),
+      organizationId: String(r.organization_id),
+      userId: String(r.user_id),
+      providerId: String(r.provider_id),
+      domainId: (r.domain_id as string | null) ?? null,
+      codeVerifier: String(r.code_verifier),
+      redirectUri: String(r.redirect_uri),
+      returnTo: String(r.return_to),
+      expiresAt: iso(r.expires_at as Date | string),
+      consumedAt: isoOpt(r.consumed_at as Date | string | null),
+      createdAt: iso(r.created_at as Date | string),
+    };
+  }
+
+  async consumeOAuthState(stateHash: string) {
+    const { rows } = await this.pool.query(
+      `UPDATE dns_oauth_states
+       SET consumed_at = NOW()
+       WHERE state_hash = $1
+         AND consumed_at IS NULL
+         AND expires_at > NOW()
+       RETURNING *`,
+      [stateHash]
+    );
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      stateHash: String(r.state_hash),
+      organizationId: String(r.organization_id),
+      userId: String(r.user_id),
+      providerId: String(r.provider_id),
+      domainId: (r.domain_id as string | null) ?? null,
+      codeVerifier: String(r.code_verifier),
+      redirectUri: String(r.redirect_uri),
+      returnTo: String(r.return_to),
+      expiresAt: iso(r.expires_at as Date | string),
+      consumedAt: isoOpt(r.consumed_at as Date | string | null),
+      createdAt: iso(r.created_at as Date | string),
+    };
+  }
 }

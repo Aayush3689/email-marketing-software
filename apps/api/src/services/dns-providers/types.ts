@@ -35,6 +35,9 @@ export interface ProviderDnsRecord {
 export interface ProviderCredentialsPayload {
   apiToken?: string;
   accessToken?: string;
+  refreshToken?: string;
+  tokenExpiresAt?: string;
+  oauthScope?: string;
   apiKey?: string;
   apiSecret?: string;
   secretApiKey?: string;

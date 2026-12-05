@@ -94,46 +94,62 @@ async function cfRequest<T>(
   return parsed;
 }
 
+async function probeCloudflareAccess(
+  ctx: ProviderConnectionContext,
+  listZones: (ctx: ProviderConnectionContext) => Promise<DnsProviderZone[]>
+): Promise<{
+  accountLabel: string;
+  tokenStatus: string;
+  metadata: Record<string, string>;
+}> {
+  const zones = await listZones(ctx);
+  let tokenStatus = 'active';
+  try {
+    const verify = await cfRequest<{ id: string; status: string }>(ctx, '/user/tokens/verify');
+    tokenStatus = verify.result?.status ?? 'active';
+  } catch {
+    // OAuth tokens (`cfoat_*`) may not support /user/tokens/verify even when zone access succeeds.
+  }
+  return {
+    accountLabel: `Cloudflare (${zones.length} accessible zone${zones.length === 1 ? '' : 's'})`,
+    tokenStatus,
+    metadata: {
+      accessibleZones: String(zones.length),
+      tokenStatus,
+    },
+  };
+}
+
 export const cloudflareAdapter: DnsProviderAdapter = {
   providerId: 'cloudflare',
   capabilities: CF_CAPS,
 
   async authenticate(ctx) {
-    const validation = await this.validateCredentials(ctx);
-    if (!validation.valid) {
+    const probe = await probeCloudflareAccess(ctx, (c) => this.listZones(c));
+    if (probe.tokenStatus !== 'active') {
       throw new DnsProviderApiError({
         providerId: 'cloudflare',
-        code: 'AUTH_FAILED',
+        code: 'TOKEN_INACTIVE',
         statusCode: 401,
-        message: validation.error ?? 'Cloudflare credential validation failed.',
+        message: 'Cloudflare API token is not active.',
       });
     }
     return {
       authenticated: true,
-      ...(validation.accountLabel ? { accountLabel: validation.accountLabel } : {}),
-      ...(validation.metadata ? { metadata: validation.metadata } : {}),
-      message: 'Cloudflare API token verified.',
+      accountLabel: probe.accountLabel,
+      metadata: probe.metadata,
+      message: 'Cloudflare credential verified.',
     };
   },
 
   async validateCredentials(ctx) {
     try {
-      const zones = await this.listZones(ctx);
-      let tokenStatus = 'active';
-      try {
-        const verify = await cfRequest<{ id: string; status: string }>(ctx, '/user/tokens/verify');
-        tokenStatus = verify.result?.status ?? 'active';
-      } catch {
-        // OAuth tokens (`cfoat_*`) may not support /user/tokens/verify even when zone access succeeds.
-      }
+      const probe = await probeCloudflareAccess(ctx, (c) => this.listZones(c));
       return {
-        valid: tokenStatus === 'active',
-        accountLabel: `Cloudflare (${zones.length} accessible zone${zones.length === 1 ? '' : 's'})`,
+        valid: probe.tokenStatus === 'active',
+        accountLabel: probe.accountLabel,
         permissionsChecked: ['Zone:Read', 'DNS:Read'],
-        metadata: {
-          accessibleZones: String(zones.length),
-          tokenStatus,
-        },
+        metadata: probe.metadata,
       };
     } catch (err) {
       return {

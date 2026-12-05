@@ -11,6 +11,7 @@ import {
   redactProviderSecrets,
   rotateProviderCredentialEnvelope,
 } from '../services/dns-providers/credential-vault.js';
+import { buildRoute53DelegationTemplate } from '../services/dns-providers/delegation-helper.js';
 import { buildSafeDnsChangePlan } from '../services/dns-providers/dns-change-planner.js';
 import {
   checkDomainDnsDrift,
@@ -19,6 +20,15 @@ import {
 } from '../services/dns-providers/dns-sync-worker.js';
 import { resolveDnsProviderAdapter } from '../services/dns-providers/index.js';
 import { detectAuthoritativeDnsProvider } from '../services/dns-providers/ns-detector.js';
+import {
+  buildProviderAuthorizeUrl,
+  exchangeAuthorizationCode,
+  generateCsrfState,
+  generatePkcePair,
+  hashOAuthState,
+  refreshOAuthToken,
+  resolveOAuthProviderConfig,
+} from '../services/dns-providers/oauth-service.js';
 import { getDnsProviderById, getDnsProviderRegistry } from '../services/dns-providers/registry.js';
 import {
   DnsProviderApiError,
@@ -40,10 +50,14 @@ const AUTH_TYPE_ENUM = z.enum(['oauth', 'scoped_token', 'api_key_secret', 'iam_r
 
 const createConnectionSchema = z.object({
   providerId: z.string().trim().min(2).max(64),
-  label: z.string().trim().min(1).max(120),
+  label: z.string().trim().min(1).max(120).optional(),
   authType: AUTH_TYPE_ENUM.optional(),
-  environment: z.enum(['sandbox', 'production']).default('production'),
   credentials: z.record(z.string(), z.string()),
+});
+
+const oauthStartSchema = z.object({
+  domainId: z.string().trim().optional(),
+  returnTo: z.string().trim().optional(),
 });
 
 const rotateConnectionSchema = z.object({
@@ -52,7 +66,7 @@ const rotateConnectionSchema = z.object({
 });
 
 const upsertBindingSchema = z.object({
-  connectionId: z.string().trim().nullable(),
+  connectionId: z.string().trim().min(1).nullable(),
   zoneId: z.string().trim().nullable().optional(),
   zoneName: z.string().trim().nullable().optional(),
   autoSyncEnabled: z.boolean().optional(),
@@ -81,6 +95,12 @@ export interface DnsProvidersRouterDeps {
   jwtSecret: string;
   dnsAdapter?: DnsLookupAdapter;
   autoApplyEnabled?: boolean;
+  serverEnvironment?: 'sandbox' | 'production';
+  publicAppUrl?: string;
+  oauthCallbackBaseUrl?: string;
+  outboundPublicIp?: string;
+  route53TrustedAccountId?: string;
+  route53CfnTemplateUrl?: string;
   customAdapters?: ReadonlyMap<string, DnsProviderAdapter>;
   httpFetch?: ProviderFetchFn;
 }
@@ -94,25 +114,258 @@ function handleProviderError(err: unknown): never {
   throw new AppError(502, 'DNS_PROVIDER_ERROR', msg);
 }
 
+function sanitizeRelativeReturnTo(raw?: string): string {
+  if (!raw) return '/domains';
+  const trimmed = raw.trim();
+  if (/^\/(?!\/)/.test(trimmed)) {
+    return trimmed.slice(0, 200);
+  }
+  return '/domains';
+}
+
 export function createDnsProvidersRouter(deps: DnsProvidersRouterDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.jwtSecret);
   const dnsAdapter =
     deps.dnsAdapter ?? createNodeDnsAdapter(Number(process.env.DNS_CHECK_TIMEOUT_MS || 3500));
   const autoApplyEnabled = deps.autoApplyEnabled ?? false;
+  const serverEnvironment: 'sandbox' | 'production' =
+    deps.serverEnvironment ??
+    (process.env.DNS_PROVIDER_ENVIRONMENT === 'sandbox'
+      ? 'sandbox'
+      : process.env.DNS_PROVIDER_ENVIRONMENT === 'production'
+        ? 'production'
+        : process.env.NODE_ENV === 'production'
+          ? 'production'
+          : 'sandbox');
+  const publicAppUrl = (deps.publicAppUrl || process.env.PUBLIC_APP_URL || 'http://localhost:5173').replace(
+    /\/+$/,
+    ''
+  );
+  const outboundPublicIp = deps.outboundPublicIp || process.env.DNS_OUTBOUND_PUBLIC_IP?.trim() || null;
 
   // -------------------------------------------------------------------------
-  // 1. Centralized Provider Registry (single source of truth for UI & API)
+  // 1. Centralized Provider Registry & Delegation Helpers
   // -------------------------------------------------------------------------
   router.get('/dns-providers', auth, (_req, res) => {
     res.json({
       providers: getDnsProviderRegistry(),
       autoApplyEnabled,
+      serverEnvironment,
+      outboundPublicIp,
     });
   });
 
+  router.get(
+    '/dns-providers/route53/delegation-template',
+    auth,
+    requireOrgRole(['owner', 'admin']),
+    (req, res) => {
+      const orgId = req.auth?.orgId;
+      if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
+      const trustedId = deps.route53TrustedAccountId ?? process.env.AWS_ROUTE53_TRUSTED_ACCOUNT_ID;
+      const cfnUrl = deps.route53CfnTemplateUrl ?? process.env.AWS_ROUTE53_CFN_TEMPLATE_URL;
+      const template = buildRoute53DelegationTemplate({
+        organizationId: orgId,
+        ...(trustedId ? { trustedAccountId: trustedId } : {}),
+        ...(cfnUrl ? { cfnTemplateUrl: cfnUrl } : {}),
+      });
+      res.json({ template });
+    }
+  );
+
   // -------------------------------------------------------------------------
-  // 2. Encrypted DNS Provider Connections (never exposes credentials/secrets)
+  // 2. OAuth 2.0 + PKCE Authorization Flow (CSRF state + replay protection)
+  // -------------------------------------------------------------------------
+  router.post(
+    '/dns-oauth/:providerId/authorize',
+    auth,
+    requireOrgRole(['owner', 'admin']),
+    async (req, res) => {
+      const orgId = req.auth?.orgId;
+      const userId = req.auth?.sub;
+      const providerId = String(req.params.providerId ?? '').trim().toLowerCase();
+      if (!orgId || !userId) throw new AppError(400, 'NO_ORG', 'Organization context required');
+
+      const oauthConfig = resolveOAuthProviderConfig(providerId);
+      if (!oauthConfig) {
+        throw new AppError(
+          501,
+          'OAUTH_NOT_CONFIGURED',
+          `One-click OAuth is not configured on this server for "${providerId}". Use the guided setup fallback instead.`
+        );
+      }
+
+      const body = oauthStartSchema.parse(req.body ?? {});
+      const state = generateCsrfState();
+      const stateHash = hashOAuthState(state);
+      const { codeVerifier, codeChallenge } = generatePkcePair();
+      const baseCallback =
+        deps.oauthCallbackBaseUrl?.replace(/\/+$/, '') ||
+        `${req.protocol}://${req.get('host')}/v1/dns-oauth`;
+      const redirectUri = `${baseCallback}/${encodeURIComponent(providerId)}/callback`;
+      const returnTo = sanitizeRelativeReturnTo(body.returnTo);
+
+      await deps.dnsProviderStore.createOAuthState({
+        stateHash,
+        organizationId: orgId,
+        userId,
+        providerId,
+        domainId: body.domainId ?? null,
+        codeVerifier,
+        redirectUri,
+        returnTo,
+        expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      });
+
+      const authorizeUrl = buildProviderAuthorizeUrl({
+        config: oauthConfig,
+        redirectUri,
+        state,
+        codeChallenge,
+      });
+
+      res.json({ authorizeUrl, state });
+    }
+  );
+
+  router.get('/dns-oauth/:providerId/callback', async (req, res) => {
+    const providerId = String(req.params.providerId ?? '').trim().toLowerCase();
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const oauthErr = typeof req.query.error === 'string' ? req.query.error : '';
+    const oauthErrDesc =
+      typeof req.query.error_description === 'string' ? req.query.error_description : '';
+    const wantsJson =
+      req.query.format === 'json' ||
+      Boolean(req.header('accept')?.includes('application/json') && !req.header('accept')?.includes('text/html'));
+
+    const respondOutcome = (
+      statusCode: number,
+      returnTo: string,
+      payload: Record<string, string | undefined>
+    ) => {
+      if (wantsJson) {
+        return res.status(statusCode).json(payload);
+      }
+      const target = new URL(`${publicAppUrl}${returnTo}`);
+      for (const [k, v] of Object.entries(payload)) {
+        if (v !== undefined) target.searchParams.set(k, v);
+      }
+      return res.redirect(302, target.toString());
+    };
+
+    if (!state) {
+      return respondOutcome(400, '/domains', {
+        dns_oauth: 'error',
+        code: 'MISSING_STATE',
+        message: 'Missing OAuth state parameter.',
+      });
+    }
+
+    const stateRecord = await deps.dnsProviderStore.consumeOAuthState(hashOAuthState(state));
+    if (!stateRecord || stateRecord.providerId !== providerId) {
+      return respondOutcome(400, '/domains', {
+        dns_oauth: 'error',
+        code: 'INVALID_OR_EXPIRED_STATE',
+        message: 'OAuth authorization state is invalid, expired, or has already been used.',
+      });
+    }
+
+    if (oauthErr) {
+      const cancelled = oauthErr === 'access_denied';
+      return respondOutcome(cancelled ? 400 : 400, stateRecord.returnTo, {
+        dns_oauth: cancelled ? 'cancelled' : 'error',
+        code: oauthErr,
+        message: redactProviderSecrets(oauthErrDesc || 'Authorization was cancelled at the provider.'),
+      });
+    }
+
+    if (!code) {
+      return respondOutcome(400, stateRecord.returnTo, {
+        dns_oauth: 'error',
+        code: 'MISSING_CODE',
+        message: 'Provider did not return an authorization code.',
+      });
+    }
+
+    const oauthConfig = resolveOAuthProviderConfig(providerId);
+    if (!oauthConfig) {
+      return respondOutcome(501, stateRecord.returnTo, {
+        dns_oauth: 'error',
+        code: 'OAUTH_NOT_CONFIGURED',
+        message: `OAuth configuration missing for ${providerId}.`,
+      });
+    }
+
+    try {
+      const tokens = await exchangeAuthorizationCode({
+        config: oauthConfig,
+        code,
+        redirectUri: stateRecord.redirectUri,
+        codeVerifier: stateRecord.codeVerifier,
+        ...(deps.httpFetch ? { httpFetch: deps.httpFetch } : {}),
+      });
+
+      const credentials: ProviderCredentialsPayload = {
+        accessToken: tokens.accessToken,
+        ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+        ...(tokens.tokenExpiresAt ? { tokenExpiresAt: tokens.tokenExpiresAt } : {}),
+        ...(tokens.scope ? { oauthScope: tokens.scope } : {}),
+      };
+
+      const adapter = resolveDnsProviderAdapter(providerId, deps.customAdapters);
+      const authResult = await adapter.authenticate({
+        environment: serverEnvironment,
+        authType: 'oauth',
+        credentials,
+        ...(deps.httpFetch ? { httpFetch: deps.httpFetch } : {}),
+      });
+
+      const entry = getDnsProviderById(providerId);
+      const envelope = encryptProviderCredentials(credentials);
+      const created = await deps.dnsProviderStore.createConnection({
+        organizationId: stateRecord.organizationId,
+        providerId,
+        label: `${entry?.displayName ?? providerId} (OAuth)`,
+        authType: 'oauth',
+        environment: serverEnvironment,
+        encryptedCredentials: envelope.encryptedCredentials,
+        encryptedDek: envelope.encryptedDek,
+        keyVersion: envelope.keyVersion,
+        credentialFingerprint: envelope.credentialFingerprint,
+        metadata: {
+          ...(authResult.accountLabel ? { accountLabel: authResult.accountLabel } : {}),
+          ...(authResult.metadata ?? {}),
+        },
+        lastValidatedAt: new Date().toISOString(),
+        createdBy: stateRecord.userId,
+      });
+
+      if (wantsJson) {
+        return res.status(201).json({
+          dns_oauth: 'connected',
+          connection: toConnectionSummary(created),
+        });
+      }
+      return respondOutcome(200, stateRecord.returnTo, {
+        dns_oauth: 'connected',
+        provider: providerId,
+        connectionId: created.id,
+        ...(stateRecord.domainId ? { domainId: stateRecord.domainId } : {}),
+      });
+    } catch (err) {
+      const msg = redactProviderSecrets(err instanceof Error ? err.message : String(err));
+      return respondOutcome(400, stateRecord.returnTo, {
+        dns_oauth: 'error',
+        code: 'OAUTH_EXCHANGE_ERROR',
+        message: msg,
+      });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. Encrypted DNS Provider Connections (never exposes credentials/secrets)
   // -------------------------------------------------------------------------
   router.get(
     '/dns-connections',
@@ -121,8 +374,24 @@ export function createDnsProvidersRouter(deps: DnsProvidersRouterDeps): Router {
     async (req, res) => {
       const orgId = req.auth?.orgId;
       if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
-      const rows = await deps.dnsProviderStore.listConnections(orgId);
-      res.json({ connections: rows.map(toConnectionSummary) });
+      const [rows, bindings, domains] = await Promise.all([
+        deps.dnsProviderStore.listConnections(orgId),
+        deps.dnsProviderStore.listBindingsByOrganization(orgId),
+        deps.domainStore.listDomains(orgId),
+      ]);
+      const domainMap = new Map(domains.map((d) => [d.id, d.domainName]));
+      const connections = rows.map((row) => {
+        const matchingZones = bindings
+          .filter((b) => b.connectionId === row.id && b.zoneName)
+          .map((b) => ({
+            domainId: b.domainId,
+            domainName: domainMap.get(b.domainId) ?? b.zoneName ?? '',
+            zoneName: b.zoneName ?? '',
+            driftStatus: b.driftStatus,
+          }));
+        return toConnectionSummary(row, matchingZones);
+      });
+      res.json({ connections });
     }
   );
 
@@ -137,6 +406,13 @@ export function createDnsProvidersRouter(deps: DnsProvidersRouterDeps): Router {
       const entry = getDnsProviderById(body.providerId);
       if (!entry) {
         throw new AppError(400, 'UNKNOWN_PROVIDER', `Unknown DNS provider "${body.providerId}".`);
+      }
+      if (entry.implementationStatus === 'planned' || entry.implementationStatus === 'unsupported') {
+        throw new AppError(
+          501,
+          'PROVIDER_NOT_AVAILABLE',
+          `${entry.displayName} integration is currently marked "${entry.uiStatusLabel}".`
+        );
       }
 
       const authType: DnsProviderAuthType = body.authType ?? entry.authenticationType;
@@ -153,7 +429,7 @@ export function createDnsProvidersRouter(deps: DnsProvidersRouterDeps): Router {
       try {
         const adapter = resolveDnsProviderAdapter(entry.providerId, deps.customAdapters);
         const authResult = await adapter.authenticate({
-          environment: body.environment,
+          environment: serverEnvironment,
           authType,
           credentials,
           ...(deps.httpFetch ? { httpFetch: deps.httpFetch } : {}),
@@ -170,9 +446,9 @@ export function createDnsProvidersRouter(deps: DnsProvidersRouterDeps): Router {
       const created = await deps.dnsProviderStore.createConnection({
         organizationId: orgId,
         providerId: entry.providerId,
-        label: body.label,
+        label: body.label?.trim() || `${entry.displayName} Connection`,
         authType,
-        environment: body.environment,
+        environment: serverEnvironment,
         encryptedCredentials: envelope.encryptedCredentials,
         encryptedDek: envelope.encryptedDek,
         keyVersion: envelope.keyVersion,
@@ -182,7 +458,84 @@ export function createDnsProvidersRouter(deps: DnsProvidersRouterDeps): Router {
         createdBy: req.auth?.sub ?? null,
       });
 
-      res.status(201).json({ connection: toConnectionSummary(created) });
+      res.status(201).json({ connection: toConnectionSummary(created, []) });
+    }
+  );
+
+  router.post(
+    '/dns-connections/:connectionId/reauthorize',
+    auth,
+    requireOrgRole(['owner', 'admin']),
+    async (req, res) => {
+      const orgId = req.auth?.orgId;
+      const connectionId = String(req.params.connectionId ?? '');
+      if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
+      const row = await deps.dnsProviderStore.getConnection(orgId, connectionId);
+      if (!row) throw new AppError(404, 'NOT_FOUND', 'DNS provider connection not found');
+
+      const currentCreds = decryptProviderCredentials(row);
+      if (row.authType === 'oauth') {
+        const oauthConfig = resolveOAuthProviderConfig(row.providerId);
+        if (currentCreds.refreshToken && oauthConfig) {
+          try {
+            const refreshed = await refreshOAuthToken({
+              config: oauthConfig,
+              refreshToken: currentCreds.refreshToken,
+              ...(deps.httpFetch ? { httpFetch: deps.httpFetch } : {}),
+            });
+            const nextCreds: ProviderCredentialsPayload = {
+              accessToken: refreshed.accessToken,
+              ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
+              ...(refreshed.tokenExpiresAt ? { tokenExpiresAt: refreshed.tokenExpiresAt } : {}),
+            };
+            const rotated = rotateProviderCredentialEnvelope(row, nextCreds);
+            const updated = await deps.dnsProviderStore.updateConnection(orgId, row.id, {
+              status: 'active',
+              encryptedCredentials: rotated.encryptedCredentials,
+              encryptedDek: rotated.encryptedDek,
+              keyVersion: rotated.keyVersion,
+              credentialFingerprint: rotated.credentialFingerprint,
+              lastValidatedAt: new Date().toISOString(),
+              lastError: null,
+            });
+            return res.json({
+              reauthorized: true,
+              requiresOAuthRedirect: false,
+              connection: toConnectionSummary(updated ?? row),
+            });
+          } catch {
+            // Fall through and request interactive OAuth reauthorization
+          }
+        }
+        return res.json({
+          reauthorized: false,
+          requiresOAuthRedirect: true,
+          providerId: row.providerId,
+        });
+      }
+
+      // Non-OAuth reauthorization triggers live credential re-verification
+      try {
+        const adapter = resolveDnsProviderAdapter(row.providerId, deps.customAdapters);
+        const check = await adapter.validateCredentials({
+          environment: row.environment,
+          authType: row.authType,
+          credentials: currentCreds,
+          ...(deps.httpFetch ? { httpFetch: deps.httpFetch } : {}),
+        });
+        const updated = await deps.dnsProviderStore.updateConnection(orgId, row.id, {
+          status: check.valid ? 'active' : 'error',
+          lastValidatedAt: new Date().toISOString(),
+          lastError: check.valid ? null : redactProviderSecrets(check.error ?? 'Validation failed'),
+        });
+        return res.json({
+          reauthorized: check.valid,
+          requiresOAuthRedirect: false,
+          connection: toConnectionSummary(updated ?? row),
+        });
+      } catch (err) {
+        handleProviderError(err);
+      }
     }
   );
 

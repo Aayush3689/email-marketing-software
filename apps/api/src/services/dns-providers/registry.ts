@@ -1,4 +1,16 @@
 import type { DnsProviderCapabilities, DnsProviderRegistryEntry } from '@mail/shared-types';
+import { resolveOAuthProviderConfig } from './oauth-service.js';
+
+type RawDnsProviderEntry = Omit<
+  DnsProviderRegistryEntry,
+  | 'shortDescription'
+  | 'authBadgeLabel'
+  | 'oauthConfigured'
+  | 'credentialSetupUrl'
+  | 'requiredPermissions'
+  | 'forbiddenPermissions'
+  | 'uiStatusLabel'
+>;
 
 const FULL_CRUD_CAPS: Omit<
   DnsProviderCapabilities,
@@ -30,7 +42,7 @@ const PLANNED_DEFAULT_CAPS: DnsProviderCapabilities = {
  * Single authoritative centralized DNS Provider Registry.
  * Only mark `implementationStatus: 'supported'` after real sandbox integration tests have passed.
  */
-export const DNS_PROVIDER_REGISTRY: readonly DnsProviderRegistryEntry[] = [
+const RAW_PROVIDER_REGISTRY: readonly RawDnsProviderEntry[] = [
   // =========================================================================
   // TIER 1 — Implemented Beta Adapters (Sandbox Verified Required Before Live Promotion)
   // =========================================================================
@@ -618,11 +630,167 @@ export const DNS_PROVIDER_REGISTRY: readonly DnsProviderRegistryEntry[] = [
   },
 ];
 
-export function getDnsProviderRegistry(): DnsProviderRegistryEntry[] {
-  return [...DNS_PROVIDER_REGISTRY];
+interface ProviderUxMeta {
+  shortDescription: string;
+  authBadgeLabel: string;
+  credentialSetupUrl?: string;
+  requiredPermissions: string[];
+  forbiddenPermissions: string[];
 }
 
-export function getDnsProviderById(providerId: string): DnsProviderRegistryEntry | undefined {
+const DEFAULT_UX_META: ProviderUxMeta = {
+  shortDescription: 'DNS zone management integration queued on the FastConnect roadmap.',
+  authBadgeLabel: 'Planned API Integration',
+  requiredPermissions: ['DNS Zone Read', 'DNS Record Write'],
+  forbiddenPermissions: ['Billing / Payments', 'Domain Transfers', 'Account Deletion'],
+};
+
+const PROVIDER_UX_META: Record<string, ProviderUxMeta> = {
+  cloudflare: {
+    shortDescription: 'Automatic DNS & DNS-only mail protection via Cloudflare OAuth or scoped API token.',
+    authBadgeLabel: 'OAuth 2.0 (PKCE) / Scoped Token',
+    credentialSetupUrl: 'https://dash.cloudflare.com/profile/api-tokens',
+    requiredPermissions: ['Zone:Read', 'DNS:Edit (restricted to your target domain zone)'],
+    forbiddenPermissions: ['Account Billing', 'Domain Registrar / Transfer', 'Workers / Firewall Admin'],
+  },
+  route53: {
+    shortDescription: 'Cross-account AWS Route 53 IAM role delegation with External ID and INSYNC tracking.',
+    authBadgeLabel: 'AWS IAM Role Delegation',
+    credentialSetupUrl: 'https://us-east-1.console.aws.amazon.com/iam/home#/roles',
+    requiredPermissions: [
+      'route53:ListHostedZonesByName & GetHostedZone',
+      'route53:ListResourceRecordSets & ChangeResourceRecordSets',
+      'route53:GetChange',
+    ],
+    forbiddenPermissions: ['AWS Root Credentials', 'IAM User Access Keys', 'Billing / EC2 / S3 Permissions'],
+  },
+  godaddy: {
+    shortDescription: 'Automatic GoDaddy DNS configuration with safe apex TXT merge & Domain Connect support.',
+    authBadgeLabel: 'Domain Connect / Restricted API Key',
+    credentialSetupUrl: 'https://developer.godaddy.com/keys',
+    requiredPermissions: ['Domain DNS Read & Record Management'],
+    forbiddenPermissions: ['Domain Transfers / Purchases', 'Payment Methods', 'GoDaddy Account Password'],
+  },
+  spaceship: {
+    shortDescription: 'Restricted Spaceship API Manager integration scoped exclusively to DNS records.',
+    authBadgeLabel: 'Restricted API Key & Secret',
+    credentialSetupUrl: 'https://www.spaceship.com/application/api-manager/',
+    requiredPermissions: ['dnsrecords:read', 'dnsrecords:write'],
+    forbiddenPermissions: ['Domain Transfers / Renewals', 'Account Billing', 'Contact / Whois Mutation'],
+  },
+  namecheap: {
+    shortDescription: 'IP-whitelisted Namecheap BasicDNS synchronization preserving existing web host records.',
+    authBadgeLabel: 'IP-Whitelisted API Key',
+    credentialSetupUrl: 'https://ap.www.namecheap.com/settings/tools/apiaccess/',
+    requiredPermissions: ['domains.dns.getHosts', 'domains.dns.setHosts'],
+    forbiddenPermissions: ['Account Password', 'Funds / Domain Registration', 'Transfer Locks'],
+  },
+  porkbun: {
+    shortDescription: 'Porkbun DNS API v3 automation for domains opted into Porkbun API access.',
+    authBadgeLabel: 'Restricted API Key & Secret',
+    credentialSetupUrl: 'https://porkbun.com/account/api',
+    requiredPermissions: ['DNS Retrieve / Create / Edit (with per-domain API Access enabled)'],
+    forbiddenPermissions: ['Account Login Credentials', 'Billing / Registration Credits', 'Domain Transfers'],
+  },
+  google_cloud_dns: {
+    shortDescription: 'Google Cloud DNS Managed Zones integration via OAuth / Service Account.',
+    authBadgeLabel: 'Google OAuth / IAM (Planned)',
+    requiredPermissions: ['DNS Administrator on target managed zone'],
+    forbiddenPermissions: ['Project Billing', 'Organization Admin'],
+  },
+  azure_dns: {
+    shortDescription: 'Azure DNS Zone management via Microsoft Entra ID delegation.',
+    authBadgeLabel: 'Entra OAuth / RBAC (Planned)',
+    requiredPermissions: ['DNS Zone Contributor on target resource group'],
+    forbiddenPermissions: ['Subscription Owner', 'Billing Admin'],
+  },
+  digitalocean: {
+    shortDescription: 'DigitalOcean Networking Domains integration.',
+    authBadgeLabel: 'OAuth 2.0 / Scoped PAT (Planned)',
+    requiredPermissions: ['domain:read', 'domain:write'],
+    forbiddenPermissions: ['droplet:delete', 'billing'],
+  },
+  hetzner: {
+    shortDescription: 'Hetzner Cloud DNS Zone automation.',
+    authBadgeLabel: 'Scoped API Token (Planned)',
+    requiredPermissions: ['DNS Zone Read & Write'],
+    forbiddenPermissions: ['Server / Billing Admin'],
+  },
+  vercel: {
+    shortDescription: 'Vercel Domains DNS automation for Vercel nameservers.',
+    authBadgeLabel: 'OAuth / Scoped Token (Planned)',
+    requiredPermissions: ['DNS Record Read & Write'],
+    forbiddenPermissions: ['Team Billing', 'Project Secrets'],
+  },
+  netlify: {
+    shortDescription: 'Netlify Managed DNS Zones automation.',
+    authBadgeLabel: 'OAuth 2.0 (Planned)',
+    requiredPermissions: ['dns_zones read/write'],
+    forbiddenPermissions: ['Billing / Site Env Vars'],
+  },
+};
+
+function toUiStatusLabel(
+  impl: DnsProviderRegistryEntry['implementationStatus']
+): DnsProviderRegistryEntry['uiStatusLabel'] {
+  switch (impl) {
+    case 'supported':
+      return 'Available';
+    case 'beta':
+      return 'Beta';
+    case 'planned':
+      return 'Coming soon';
+    default:
+      return 'Unsupported';
+  }
+}
+
+function sanitizeCredentialFields(
+  fields: DnsProviderRegistryEntry['credentialFields']
+): DnsProviderRegistryEntry['credentialFields'] {
+  return fields.map((f) => ({
+    ...f,
+    // Keep inputs blank without leading dummy tokens or email-like placeholders
+    placeholder: '',
+  }));
+}
+
+function enrichEntry(raw: RawDnsProviderEntry, env: NodeJS.ProcessEnv = process.env): DnsProviderRegistryEntry {
+  const ux = PROVIDER_UX_META[raw.providerId] ?? DEFAULT_UX_META;
+  const oauthConfigured = Boolean(resolveOAuthProviderConfig(raw.providerId, env));
+  const useOAuthPrimary = raw.providerId === 'cloudflare' && oauthConfigured;
+
+  return {
+    ...raw,
+    authenticationType: useOAuthPrimary ? 'oauth' : raw.authenticationType,
+    supportedCapabilities: {
+      ...raw.supportedCapabilities,
+      ...(raw.providerId === 'cloudflare' ? { supportsOAuth: oauthConfigured } : {}),
+    },
+    shortDescription: ux.shortDescription,
+    authBadgeLabel: ux.authBadgeLabel,
+    oauthConfigured,
+    ...(ux.credentialSetupUrl ? { credentialSetupUrl: ux.credentialSetupUrl } : {}),
+    requiredPermissions: ux.requiredPermissions,
+    forbiddenPermissions: ux.forbiddenPermissions,
+    uiStatusLabel: toUiStatusLabel(raw.implementationStatus),
+    credentialFields: sanitizeCredentialFields(raw.credentialFields),
+  };
+}
+
+export const DNS_PROVIDER_REGISTRY: readonly DnsProviderRegistryEntry[] = RAW_PROVIDER_REGISTRY.map(
+  (raw) => enrichEntry(raw)
+);
+
+export function getDnsProviderRegistry(env: NodeJS.ProcessEnv = process.env): DnsProviderRegistryEntry[] {
+  return RAW_PROVIDER_REGISTRY.map((raw) => enrichEntry(raw, env));
+}
+
+export function getDnsProviderById(
+  providerId: string,
+  env: NodeJS.ProcessEnv = process.env
+): DnsProviderRegistryEntry | undefined {
   const norm = providerId.trim().toLowerCase();
-  return DNS_PROVIDER_REGISTRY.find((entry) => entry.providerId === norm);
+  const raw = RAW_PROVIDER_REGISTRY.find((entry) => entry.providerId === norm);
+  return raw ? enrichEntry(raw, env) : undefined;
 }

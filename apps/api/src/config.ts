@@ -54,9 +54,14 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((v) => v === 'true'),
+  DNS_PROVIDER_ENVIRONMENT: z.enum(['sandbox', 'production']).optional(),
   DNS_SYNC_POLL_INTERVAL_MS: z.coerce.number().int().min(5_000).max(3_600_000).default(60_000),
   DNS_DRIFT_CHECK_INTERVAL_MS: z.coerce.number().int().min(60_000).max(86_400_000).default(3_600_000),
   DNS_CREDENTIALS_KEK_HEX: z.string().optional(),
+  DNS_OUTBOUND_PUBLIC_IP: z.string().optional(),
+  AWS_ROUTE53_TRUSTED_ACCOUNT_ID: z.string().optional(),
+  AWS_ROUTE53_CFN_TEMPLATE_URL: z.string().optional(),
+  PUBLIC_APP_URL: z.string().optional(),
   CLOUDFLARE_OAUTH_CLIENT_ID: z.string().optional(),
   CLOUDFLARE_OAUTH_CLIENT_SECRET: z.string().optional(),
 });

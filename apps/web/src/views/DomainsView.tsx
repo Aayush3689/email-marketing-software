@@ -19,7 +19,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { AddDomainWizard } from '../components/domains/AddDomainWizard.js';
@@ -110,6 +110,38 @@ export function DomainsView() {
   const [healthFilter, setHealthFilter] = useState<string>('all');
   const [wizardOpen, setWizardOpen] = useState(false);
   const [providersDialogOpen, setProvidersDialogOpen] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const oauthState = params.get('dns_oauth');
+    if (!oauthState) return;
+    const provider = params.get('provider');
+    const domainIdParam = params.get('domainId');
+    const msg = params.get('message');
+    if (oauthState === 'connected') {
+      toast.success(`${provider ? provider.toUpperCase() : 'DNS Provider'} authorized and connected.`);
+      void qc.invalidateQueries({ queryKey: ['dns-connections'] });
+      if (domainIdParam) {
+        setSelectedDomainId(domainIdParam);
+        setActiveTab('dns');
+      } else {
+        setProvidersDialogOpen(true);
+      }
+    } else if (oauthState === 'cancelled') {
+      toast.info(msg || 'Provider authorization was cancelled.');
+    } else if (oauthState === 'error') {
+      toast.error(msg || 'Provider authorization failed.');
+    }
+    params.delete('dns_oauth');
+    params.delete('provider');
+    params.delete('connectionId');
+    params.delete('domainId');
+    params.delete('code');
+    params.delete('message');
+    const qs = params.toString();
+    const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
+    window.history.replaceState({}, '', cleanUrl);
+  }, [qc]);
 
   const [verifyingRecordId, setVerifyingRecordId] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);

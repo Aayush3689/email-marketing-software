@@ -64,6 +64,12 @@ export interface AppDependencies {
   domainStore?: DomainStore;
   dnsProviderStore?: DnsProviderStore;
   dnsAutoApplyEnabled?: boolean;
+  dnsServerEnvironment?: 'sandbox' | 'production';
+  dnsPublicAppUrl?: string;
+  dnsOAuthCallbackBaseUrl?: string;
+  dnsOutboundPublicIp?: string;
+  dnsRoute53TrustedAccountId?: string;
+  dnsRoute53CfnTemplateUrl?: string;
   dnsProviderCustomAdapters?: ReadonlyMap<string, DnsProviderAdapter>;
   dnsProviderHttpFetch?: ProviderFetchFn;
   dnsAdapter?: DnsLookupAdapter;
@@ -140,6 +146,12 @@ export function createApp(deps: AppDependencies): Express {
         jwtSecret: deps.jwtSecret,
         ...(deps.dnsAdapter ? { dnsAdapter: deps.dnsAdapter } : {}),
         ...(deps.dnsAutoApplyEnabled !== undefined ? { autoApplyEnabled: deps.dnsAutoApplyEnabled } : {}),
+        ...(deps.dnsServerEnvironment !== undefined ? { serverEnvironment: deps.dnsServerEnvironment } : {}),
+        ...(deps.dnsPublicAppUrl ? { publicAppUrl: deps.dnsPublicAppUrl } : {}),
+        ...(deps.dnsOAuthCallbackBaseUrl ? { oauthCallbackBaseUrl: deps.dnsOAuthCallbackBaseUrl } : {}),
+        ...(deps.dnsOutboundPublicIp ? { outboundPublicIp: deps.dnsOutboundPublicIp } : {}),
+        ...(deps.dnsRoute53TrustedAccountId ? { route53TrustedAccountId: deps.dnsRoute53TrustedAccountId } : {}),
+        ...(deps.dnsRoute53CfnTemplateUrl ? { route53CfnTemplateUrl: deps.dnsRoute53CfnTemplateUrl } : {}),
         ...(deps.dnsProviderCustomAdapters ? { customAdapters: deps.dnsProviderCustomAdapters } : {}),
         ...(deps.dnsProviderHttpFetch ? { httpFetch: deps.dnsProviderHttpFetch } : {}),
       })

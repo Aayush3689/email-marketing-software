@@ -31,6 +31,7 @@ import type {
   EmailTemplateBlock,
   GrowthFormItem,
   LandingPageItem,
+  Route53DelegationTemplate,
   SegmentConditionGroup,
   SegmentConditionRule,
   SegmentItem,
@@ -555,20 +556,38 @@ export const api = {
     apiFetch<void>(`/v1/domains/${id}`, { method: 'DELETE', body: JSON.stringify(body) }),
 
   listDnsProviders: () =>
-    apiFetch<{ providers: DnsProviderRegistryEntry[]; autoApplyEnabled: boolean }>('/v1/dns-providers'),
+    apiFetch<{
+      providers: DnsProviderRegistryEntry[];
+      autoApplyEnabled: boolean;
+      serverEnvironment: 'sandbox' | 'production';
+      outboundPublicIp: string | null;
+    }>('/v1/dns-providers'),
+  getRoute53DelegationTemplate: () =>
+    apiFetch<{ template: Route53DelegationTemplate }>('/v1/dns-providers/route53/delegation-template'),
+  startDnsOAuth: (providerId: string, body?: { domainId?: string; returnTo?: string }) =>
+    apiFetch<{ authorizeUrl: string; state: string }>(
+      `/v1/dns-oauth/${encodeURIComponent(providerId)}/authorize`,
+      { method: 'POST', body: JSON.stringify(body ?? {}) }
+    ),
   listDnsConnections: () =>
     apiFetch<{ connections: DnsProviderConnectionSummary[] }>('/v1/dns-connections'),
   createDnsConnection: (body: {
     providerId: string;
-    label: string;
+    label?: string;
     authType?: DnsProviderAuthType;
-    environment?: 'sandbox' | 'production';
     credentials: Record<string, string>;
   }) =>
     apiFetch<{ connection: DnsProviderConnectionSummary }>('/v1/dns-connections', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  reauthorizeDnsConnection: (connectionId: string) =>
+    apiFetch<{
+      reauthorized: boolean;
+      requiresOAuthRedirect: boolean;
+      providerId?: string;
+      connection?: DnsProviderConnectionSummary;
+    }>(`/v1/dns-connections/${connectionId}/reauthorize`, { method: 'POST' }),
   validateDnsConnection: (connectionId: string) =>
     apiFetch<{
       valid: boolean;

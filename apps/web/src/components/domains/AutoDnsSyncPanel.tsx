@@ -426,6 +426,8 @@ export function AutoDnsSyncPanel({
         open={connectDialogOpen}
         onOpenChange={setConnectDialogOpen}
         initialProviderId={detection?.detectedProviderId}
+        targetDomainId={domain.id}
+        targetDomainName={domain.domainName}
         onConnectionCreated={(conn) => {
           setSelectedConnId(conn.id);
           setConnectDialogOpen(false);
