@@ -9,10 +9,14 @@ ENV_FILE="${ENV_FILE:-${ROOT_DIR}/.env}"
 PUBLIC_CHECK="${PUBLIC_CHECK:-true}"
 
 dc() {
+  local docker_bin="docker"
+  if ! docker info >/dev/null 2>&1 && sudo -n docker info >/dev/null 2>&1; then
+    docker_bin="sudo -n docker"
+  fi
   if [[ -f "$ENV_FILE" ]]; then
-    docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
+    $docker_bin compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
   else
-    docker compose -f "$COMPOSE_FILE" "$@"
+    $docker_bin compose -f "$COMPOSE_FILE" "$@"
   fi
 }
 
@@ -60,9 +64,9 @@ fi
 
 if [[ "$PUBLIC_CHECK" == "true" ]]; then
   echo "[5/5] Checking public HTTPS endpoints..."
-  wait_http_ok "Public API" "${SMOKE_API_URL:-https://api.fastconnect.in/healthz}" 10
-  wait_http_ok "Public App" "${SMOKE_APP_URL:-https://app.fastconnect.in/}" 10
-  wait_http_ok "Public Admin" "${SMOKE_ADMIN_URL:-https://admin.fastconnect.in/}" 10
+  wait_http_ok "Public API" "${SMOKE_API_URL:-https://fastconnect.in/healthz}" 10
+  wait_http_ok "Public App" "${SMOKE_APP_URL:-https://fastconnect.in/}" 10
+  wait_http_ok "Public Webmail" "${SMOKE_MAIL_URL:-https://mail.fastconnect.in/}" 10
 else
   echo "[5/5] Public HTTPS check skipped (PUBLIC_CHECK=${PUBLIC_CHECK})"
 fi

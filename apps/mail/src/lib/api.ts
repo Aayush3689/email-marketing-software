@@ -80,6 +80,7 @@ export class WebmailApiClient {
       const err = await res.json().catch(() => ({}));
       throw new Error((err as { error?: { message?: string } })?.error?.message ?? `HTTP ${res.status}`);
     }
+    if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   }
 
@@ -92,6 +93,13 @@ export class WebmailApiClient {
 
   getFolders() {
     return this.request<{ folders: FolderDto[] }>('/folders');
+  }
+
+  createFolder(name: string) {
+    return this.request<{ folder: FolderDto }>('/folders', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
   }
 
   listThreads(params: Record<string, string | boolean | number | undefined>) {
@@ -147,6 +155,7 @@ export class WebmailApiClient {
     textBody: string;
     inReplyToThreadId?: string;
     scheduledAt?: string;
+    draftId?: string;
     attachments?: Array<{ filename: string; contentType: string; contentBase64: string }>;
   }) {
     return this.request<{ message: MessageDto }>('/messages/send', {
@@ -163,6 +172,12 @@ export class WebmailApiClient {
     return this.request<{ contact: ContactDto }>('/contacts', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  }
+
+  deleteContact(contactId: string) {
+    return this.request<void>(`/contacts/${encodeURIComponent(contactId)}`, {
+      method: 'DELETE',
     });
   }
 

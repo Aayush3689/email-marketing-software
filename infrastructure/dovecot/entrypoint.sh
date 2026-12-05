@@ -14,6 +14,20 @@ sed \
   /etc/dovecot/dovecot-sql.conf.ext.tmpl > /etc/dovecot/dovecot-sql.conf.ext
 chmod 600 /etc/dovecot/dovecot-sql.conf.ext
 
+MASTER_USER="${DOVECOT_MASTER_USER:-fastconnect_master}"
+if [ -n "${DOVECOT_MASTER_PASSWORD:-}" ]; then
+  MASTER_PASS="$DOVECOT_MASTER_PASSWORD"
+elif [ -n "${JWT_ACCESS_SECRET:-}" ]; then
+  MASTER_PASS="$(printf 'dovecot-master-v1:%s' "$JWT_ACCESS_SECRET" | openssl dgst -sha256 -hex | awk '{print $NF}')"
+else
+  echo "ERROR: DOVECOT_MASTER_PASSWORD or JWT_ACCESS_SECRET is required for Dovecot master-user auth" >&2
+  exit 1
+fi
+MASTER_HASH="$(doveadm pw -s SHA512-CRYPT -p "$MASTER_PASS")"
+printf '%s:%s\n' "$MASTER_USER" "$MASTER_HASH" > /etc/dovecot/master-users
+chown root:dovecot /etc/dovecot/master-users 2>/dev/null || true
+chmod 640 /etc/dovecot/master-users
+
 mkdir -p /etc/dovecot/tls
 if [ -s "${TLS_CERT_PATH:-/etc/mail-certs/fullchain.pem}" ] && [ -s "${TLS_KEY_PATH:-/etc/mail-certs/privkey.pem}" ]; then
   cp -L "${TLS_CERT_PATH:-/etc/mail-certs/fullchain.pem}" /etc/dovecot/tls/fullchain.pem

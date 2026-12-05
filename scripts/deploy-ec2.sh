@@ -19,7 +19,22 @@ AUTO_ROLLBACK="${AUTO_ROLLBACK:-true}"
 RUN_PREDEPLOY_BACKUP="${RUN_PREDEPLOY_BACKUP:-true}"
 START_EPOCH="$(date +%s)"
 
-mkdir -p "$STATE_DIR"
+if ! mkdir -p "$STATE_DIR" 2>/dev/null || [[ ! -w "$STATE_DIR" ]]; then
+  STATE_DIR="${HOME}/.local/state/fastconnect"
+  RELEASES_LOG="${STATE_DIR}/releases.jsonl"
+  CURR_FILE="${STATE_DIR}/current_release"
+  PREV_FILE="${STATE_DIR}/previous_release"
+  mkdir -p "$STATE_DIR"
+fi
+
+DOCKER_BIN="docker"
+if ! docker info >/dev/null 2>&1 && sudo -n docker info >/dev/null 2>&1; then
+  DOCKER_BIN="sudo -n docker"
+fi
+
+dc() {
+  $DOCKER_BIN compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
+}
 
 log_release() {
   local status="$1"
@@ -37,11 +52,23 @@ if [[ ! -f "$ENV_FILE" ]]; then
   exit 1
 fi
 
-# Validate required environment variables without printing any secret values
-set -a
-# shellcheck disable=SC1090
-source "$ENV_FILE"
-set +a
+# Safely parse .env KEY=VALUE lines without executing arbitrary shell tokens or spaces
+while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
+  line="${raw_line%$'\r'}"
+  [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
+  [[ "$line" != *=* ]] && continue
+  key="${line%%=*}"
+  key="${key#"${key%%[![:space:]]*}"}"
+  key="${key%"${key##*[![:space:]]}"}"
+  [[ ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && continue
+  val="${line#*=}"
+  if [[ "$val" =~ ^\"(.*)\"$ ]]; then
+    val="${BASH_REMATCH[1]}"
+  elif [[ "$val" =~ ^\'(.*)\'$ ]]; then
+    val="${BASH_REMATCH[1]}"
+  fi
+  export "$key=$val"
+done < "$ENV_FILE"
 
 for req_var in POSTGRES_USER POSTGRES_DB JWT_SECRET; do
   if [[ -z "${!req_var:-}" ]]; then
@@ -65,7 +92,7 @@ if [[ -f "$CURR_FILE" ]]; then
 fi
 
 # Step 1: Pre-deploy PostgreSQL backup (when DB is running)
-if [[ "$RUN_PREDEPLOY_BACKUP" == "true" ]] && docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" ps --status running postgres | grep -q postgres; then
+if [[ "$RUN_PREDEPLOY_BACKUP" == "true" ]] && dc ps --status running postgres | grep -q postgres; then
   echo "Running pre-deploy PostgreSQL backup..."
   DATABASE_URL="${DATABASE_URL:-postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD:-}@127.0.0.1:5432/${POSTGRES_DB}}" \
     "${ROOT_DIR}/scripts/backup-restore-dr.sh"
@@ -74,10 +101,10 @@ fi
 # Step 2: Pull or build versioned Docker images BEFORE replacing running services
 if [[ "$PULL_IMAGES" == "true" ]]; then
   echo "Pulling versioned images for RELEASE_TAG=${RELEASE_TAG}..."
-  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" pull api scheduler mailbox-service mail-engine web mail admin
+  dc pull dovecot api scheduler mailbox-service mail-engine web mail admin
 else
   echo "Building versioned images locally for RELEASE_TAG=${RELEASE_TAG}..."
-  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" build api scheduler mailbox-service mail-engine web mail admin
+  dc build dovecot api scheduler mailbox-service mail-engine web mail admin
 fi
 
 # Step 3: Apply backward-compatible SQL migrations
@@ -89,13 +116,13 @@ if [[ -d "${ROOT_DIR}/migrations" ]]; then
   MIGRATION_STATUS="passed"
 fi
 
-# Step 4: Roll out updated services (preserving Postgres, Redis, RabbitMQ, Dovecot, and persistent volumes)
+# Step 4: Roll out updated services (preserving Postgres, Redis, RabbitMQ, and persistent volumes)
 echo "Updating application containers for RELEASE_TAG=${RELEASE_TAG}..."
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --no-deps --no-build \
-  api scheduler mailbox-service mail-engine web mail admin
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --no-deps \
+dc up -d --no-deps --no-build \
+  dovecot api scheduler mailbox-service mail-engine web mail admin
+dc up -d --no-deps \
   node-exporter prometheus grafana nginx
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T nginx nginx -s reload
+dc exec -T nginx nginx -s reload
 
 # Step 5: Verify health & run smoke tests; auto-rollback on failure
 if "${ROOT_DIR}/scripts/smoke-test.sh"; then

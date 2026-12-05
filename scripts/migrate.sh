@@ -11,8 +11,17 @@ run_psql() {
   if command -v psql >/dev/null 2>&1; then
     psql "$DATABASE_URL" "$@"
   else
-    docker compose -f "${ROOT_DIR}/infrastructure/docker/docker-compose.yml" exec -T postgres \
-      psql -U "${POSTGRES_USER:-mailplat}" -d "${POSTGRES_DB:-mailplat}" "$@"
+    local docker_bin="docker"
+    if ! docker info >/dev/null 2>&1 && sudo -n docker info >/dev/null 2>&1; then
+      docker_bin="sudo -n docker"
+    fi
+    if [[ -f "${ROOT_DIR}/.env" ]]; then
+      $docker_bin compose --env-file "${ROOT_DIR}/.env" -f "${ROOT_DIR}/infrastructure/docker/docker-compose.yml" exec -T postgres \
+        psql -U "${POSTGRES_USER:-mailplat}" -d "${POSTGRES_DB:-mailplat}" "$@"
+    else
+      $docker_bin compose -f "${ROOT_DIR}/infrastructure/docker/docker-compose.yml" exec -T postgres \
+        psql -U "${POSTGRES_USER:-mailplat}" -d "${POSTGRES_DB:-mailplat}" "$@"
+    fi
   fi
 }
 

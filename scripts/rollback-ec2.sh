@@ -30,19 +30,30 @@ if [[ -z "$TARGET_TAG" ]]; then
   exit 1
 fi
 
-mkdir -p "$STATE_DIR"
+if ! mkdir -p "$STATE_DIR" 2>/dev/null || [[ ! -w "$STATE_DIR" ]]; then
+  STATE_DIR="${HOME}/.local/state/fastconnect"
+  PREV_FILE="${STATE_DIR}/previous_release"
+  CURR_FILE="${STATE_DIR}/current_release"
+  LOCK_FILE="${STATE_DIR}/rollback.in_progress"
+  mkdir -p "$STATE_DIR"
+fi
 touch "$LOCK_FILE"
 trap 'rm -f "$LOCK_FILE"' EXIT
+
+DOCKER_BIN="docker"
+if ! docker info >/dev/null 2>&1 && sudo -n docker info >/dev/null 2>&1; then
+  DOCKER_BIN="sudo -n docker"
+fi
 
 echo "Rolling back FastConnect application services to RELEASE_TAG=${TARGET_TAG}..."
 export RELEASE_TAG="$TARGET_TAG"
 
 if [[ -f "$ENV_FILE" ]]; then
-  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --no-deps --no-build \
+  $DOCKER_BIN compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --no-deps --no-build \
     api scheduler mailbox-service mail-engine web mail admin
-  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T nginx nginx -s reload || true
+  $DOCKER_BIN compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T nginx nginx -s reload || true
 else
-  docker compose -f "$COMPOSE_FILE" up -d --no-deps --no-build \
+  $DOCKER_BIN compose -f "$COMPOSE_FILE" up -d --no-deps --no-build \
     api scheduler mailbox-service mail-engine web mail admin
 fi
 

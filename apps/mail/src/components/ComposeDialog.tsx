@@ -26,8 +26,10 @@ interface StagedAttachment {
 }
 
 export interface ComposeInitialState {
+  draftId?: string;
   to?: string;
   cc?: string;
+  bcc?: string;
   subject?: string;
   body?: string;
   inReplyToThreadId?: string;
@@ -80,13 +82,14 @@ export function ComposeDialog({
       reset({
         to: initial?.to ?? '',
         cc: initial?.cc ?? '',
-        bcc: '',
+        bcc: initial?.bcc ?? '',
         subject: initial?.subject ?? '',
         body: initial?.body ?? '',
         scheduledAt: '',
       });
+      setShowCcBcc(Boolean(initial?.cc || initial?.bcc));
       setAttachments([]);
-      setDraftId(undefined);
+      setDraftId(initial?.draftId);
     }
   }, [open, initial, reset]);
 
@@ -153,25 +156,30 @@ export function ComposeDialog({
     const sigBlock = signatureEnabled && signatureHtml ? `\n${signatureHtml}` : '';
     const htmlBody = isHtmlMode ? `<div>${values.body.replace(/\n/g, '<br/>')}</div>${sigBlock}` : '';
 
-    await api.sendMessage({
-      to: splitEmails(values.to),
-      cc: splitEmails(values.cc),
-      bcc: splitEmails(values.bcc),
-      subject: values.subject,
-      htmlBody,
-      textBody: values.body,
-      ...(initial?.inReplyToThreadId ? { inReplyToThreadId: initial.inReplyToThreadId } : {}),
-      ...(values.scheduledAt ? { scheduledAt: new Date(values.scheduledAt).toISOString() } : {}),
-      attachments: attachments.map(({ filename, contentType, contentBase64 }) => ({
-        filename,
-        contentType,
-        contentBase64,
-      })),
-    });
+    try {
+      await api.sendMessage({
+        to: splitEmails(values.to),
+        cc: splitEmails(values.cc),
+        bcc: splitEmails(values.bcc),
+        subject: values.subject,
+        htmlBody,
+        textBody: values.body,
+        ...(initial?.inReplyToThreadId ? { inReplyToThreadId: initial.inReplyToThreadId } : {}),
+        ...(values.scheduledAt ? { scheduledAt: new Date(values.scheduledAt).toISOString() } : {}),
+        ...(draftId ? { draftId } : {}),
+        attachments: attachments.map(({ filename, contentType, contentBase64 }) => ({
+          filename,
+          contentType,
+          contentBase64,
+        })),
+      });
 
-    toast.success(values.scheduledAt ? 'Email scheduled' : 'Email sent');
-    onOpenChange(false);
-    onSent();
+      toast.success(values.scheduledAt ? 'Email scheduled' : 'Email sent');
+      onOpenChange(false);
+      onSent();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to send email');
+    }
   };
 
   return (

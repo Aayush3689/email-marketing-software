@@ -108,5 +108,27 @@ describe('@mail/mailbox-service', () => {
     assert.equal(attRes.headers.get('x-content-type-options'), 'nosniff');
     assert.ok(attRes.headers.get('content-disposition')?.includes('attachment;'));
     assert.equal(await attRes.text(), 'hello world');
+
+    // Create custom folder
+    const folderRes = await fetch(`${baseUrl}/mail/v1/folders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ name: 'VIP' }),
+    });
+    assert.equal(folderRes.status, 201);
+
+    // Create & delete contact
+    const contactCreateRes = await fetch(`${baseUrl}/mail/v1/contacts`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ name: 'Bob', email: 'bob@partner.org', company: 'Partner' }),
+    });
+    assert.equal(contactCreateRes.status, 201);
+    const createdContact = (await contactCreateRes.json()) as { contact: { id: string } };
+    const contactDeleteRes = await fetch(
+      `${baseUrl}/mail/v1/contacts/${encodeURIComponent(createdContact.contact.id)}`,
+      { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
+    );
+    assert.equal(contactDeleteRes.status, 204);
   });
 });

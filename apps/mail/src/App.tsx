@@ -10,6 +10,7 @@ import {
   Menu,
   Moon,
   Plus,
+  RefreshCw,
   Send,
   Settings,
   ShieldAlert,
@@ -25,7 +26,7 @@ import { toast, Toaster } from 'sonner';
 import { ComposeDialog, type ComposeInitialState } from './components/ComposeDialog.js';
 import { SearchBar, type SearchFilterState } from './components/SearchBar.js';
 import { ThreadReader } from './components/ThreadReader.js';
-import { WebmailApiClient, type MessageDto } from './lib/api.js';
+import { WebmailApiClient, type ContactDto, type MessageDto } from './lib/api.js';
 
 const FOLDER_ICONS: Record<string, React.ReactNode> = {
   inbox: <Inbox className="h-4 w-4" />,
@@ -52,6 +53,8 @@ export function App() {
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeInitial, setComposeInitial] = useState<ComposeInitialState | undefined>(undefined);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
   const [filters, setFilters] = useState<SearchFilterState>({
     q: '',
     from: '',
@@ -135,6 +138,18 @@ export function App() {
     },
   });
 
+  // Auto-mark unread messages as read when opening a thread
+  useEffect(() => {
+    const msgs = threadDetailQuery.data?.messages;
+    if (!msgs || msgs.length === 0) return;
+    for (const msg of msgs) {
+      if (!msg.isRead) {
+        patchMut.mutate({ id: msg.id, patch: { isRead: true } });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadDetailQuery.data?.threadId]);
+
   // Keyboard shortcuts (`/` search, `c` compose, `j`/`k` thread navigation)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -217,6 +232,17 @@ export function App() {
         <SearchBar filters={filters} onChange={setFilters} inputRef={searchInputRef} />
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            size="icon"
+            variant="ghost"
+            title="Sync mail"
+            onClick={() => {
+              void qc.invalidateQueries({ queryKey: ['folders'] });
+              void qc.invalidateQueries({ queryKey: ['threads'] });
+            }}
+          >
+            <RefreshCw className={`h-4 w-4 ${threadsQuery.isFetching ? 'animate-spin' : ''}`} />
+          </Button>
           <Button size="icon" variant="ghost" onClick={() => setDark((d) => !d)} title="Toggle theme">
             {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>
@@ -282,6 +308,47 @@ export function App() {
                 );
               })}
             </nav>
+
+            {newFolderOpen ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = newFolderName.trim();
+                  if (!clean) return;
+                  void api
+                    .createFolder(clean)
+                    .then(() => {
+                      setNewFolderName('');
+                      setNewFolderOpen(false);
+                      void qc.invalidateQueries({ queryKey: ['folders'] });
+                      toast.success(`Folder "${clean}" created`);
+                    })
+                    .catch((err) => {
+                      toast.error(err instanceof Error ? err.message : 'Unable to create folder');
+                    });
+                }}
+                className="flex items-center gap-1 px-1"
+              >
+                <Input
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  placeholder="Folder name"
+                  className="h-7 text-xs"
+                  autoFocus
+                />
+                <Button type="submit" size="sm" variant="secondary" className="h-7 px-2 text-xs">
+                  Add
+                </Button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setNewFolderOpen(true)}
+                className="flex w-full items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] cursor-pointer"
+              >
+                <Plus className="h-3 w-3" /> New folder
+              </button>
+            )}
 
             <div className="pt-2 border-t border-[var(--color-border)] space-y-0.5 text-xs">
               <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--color-text-muted)]">
@@ -379,6 +446,16 @@ export function App() {
                     messages={threadDetailQuery.data.messages}
                     onPatch={(id, patch) => patchMut.mutate({ id, patch })}
                     onReply={handleReply}
+                    onEditDraft={(msg) => {
+                      setComposeInitial({
+                        draftId: msg.id,
+                        to: msg.to.map((t) => t.address).join(', '),
+                        cc: msg.cc.map((c) => c.address).join(', '),
+                        subject: msg.subject === '(No subject)' || msg.subject === '(no subject)' ? '' : msg.subject,
+                        body: msg.textBody,
+                      });
+                      setComposeOpen(true);
+                    }}
                     onDownloadAttachment={(messageId, partId, filename) => {
                       void api.downloadAttachment(messageId, partId, filename).catch((err) => {
                         toast.error(err instanceof Error ? err.message : 'Download failed');
@@ -397,29 +474,15 @@ export function App() {
           )}
 
           {activeView === 'contacts' && (
-            <div className="p-6 max-w-3xl w-full overflow-y-auto space-y-4">
-              <h2 className="text-base font-semibold">Contacts</h2>
-              <Card className="divide-y divide-[var(--color-border)]">
-                {(contactsQuery.data?.contacts ?? []).map((c) => (
-                  <div key={c.id} className="flex items-center justify-between px-4 py-3 text-sm">
-                    <div>
-                      <div className="font-medium">{c.name}</div>
-                      <div className="text-xs text-[var(--color-text-muted)]">{c.email}</div>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => {
-                        setComposeInitial({ to: c.email });
-                        setComposeOpen(true);
-                      }}
-                    >
-                      Email
-                    </Button>
-                  </div>
-                ))}
-              </Card>
-            </div>
+            <ContactsView
+              api={api}
+              contacts={contactsQuery.data?.contacts ?? []}
+              onEmailContact={(email) => {
+                setComposeInitial({ to: email });
+                setComposeOpen(true);
+              }}
+              onChanged={() => void qc.invalidateQueries({ queryKey: ['contacts'] })}
+            />
           )}
 
           {activeView === 'settings' && (
@@ -505,6 +568,126 @@ function LoginScreen({
   );
 }
 
+function ContactsView({
+  api,
+  contacts,
+  onEmailContact,
+  onChanged,
+}: {
+  api: WebmailApiClient;
+  contacts: ContactDto[];
+  onEmailContact: (email: string) => void;
+  onChanged: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [company, setCompany] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !email.trim()) return;
+    setSaving(true);
+    try {
+      await api.createContact({
+        name: name.trim(),
+        email: email.trim(),
+        ...(company.trim() ? { company: company.trim() } : {}),
+      });
+      setName('');
+      setEmail('');
+      setCompany('');
+      toast.success('Contact saved');
+      onChanged();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to save contact');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (contactId: string) => {
+    try {
+      await api.deleteContact(contactId);
+      toast.success('Contact removed');
+      onChanged();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to delete contact');
+    }
+  };
+
+  return (
+    <div className="p-6 max-w-3xl w-full overflow-y-auto space-y-5">
+      <h2 className="text-base font-semibold">Contacts</h2>
+
+      <Card className="p-4">
+        <form onSubmit={(e) => void handleAdd(e)} className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_1fr_1fr_auto]">
+          <Input
+            placeholder="Full name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+          />
+          <Input
+            type="email"
+            placeholder="Email address"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
+          <Input
+            placeholder="Company (optional)"
+            value={company}
+            onChange={(e) => setCompany(e.target.value)}
+          />
+          <Button type="submit" size="sm" disabled={saving}>
+            {saving ? 'Saving...' : 'Add Contact'}
+          </Button>
+        </form>
+      </Card>
+
+      {contacts.length === 0 ? (
+        <EmptyState
+          icon={<Users className="h-5 w-5" />}
+          title="No contacts yet"
+          description="Save frequent recipients here for quick 1-click composing."
+        />
+      ) : (
+        <Card className="divide-y divide-[var(--color-border)]">
+          {contacts.map((c) => (
+            <div key={c.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+              <div className="min-w-0">
+                <div className="font-medium truncate">
+                  {c.name}
+                  {c.company ? (
+                    <span className="ml-2 text-xs font-normal text-[var(--color-text-muted)]">
+                      {c.company}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="text-xs text-[var(--color-text-muted)] truncate">{c.email}</div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button size="sm" variant="secondary" onClick={() => onEmailContact(c.email)}>
+                  Email
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  title="Delete contact"
+                  onClick={() => void handleDelete(c.id)}
+                >
+                  <Trash2 className="h-4 w-4 text-[var(--color-text-muted)]" />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </Card>
+      )}
+    </div>
+  );
+}
+
 function SettingsView({
   api,
   settings,
@@ -514,38 +697,63 @@ function SettingsView({
   settings?: { signatureHtml: string; signatureEnabled: boolean; displayName: string } | undefined;
   onSaved: () => void;
 }) {
+  const [displayName, setDisplayName] = useState(settings?.displayName ?? '');
   const [sig, setSig] = useState(settings?.signatureHtml ?? '');
   const [enabled, setEnabled] = useState(settings?.signatureEnabled ?? true);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (settings) {
+      setDisplayName(settings.displayName);
       setSig(settings.signatureHtml);
       setEnabled(settings.signatureEnabled);
     }
   }, [settings]);
 
   const save = async () => {
-    await api.updateSettings({ signatureHtml: sig, signatureEnabled: enabled });
-    toast.success('Signature settings saved');
-    onSaved();
+    setSaving(true);
+    try {
+      await api.updateSettings({
+        displayName: displayName.trim(),
+        signatureHtml: sig,
+        signatureEnabled: enabled,
+      });
+      toast.success('Mailbox settings saved');
+      onSaved();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to save settings');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <div className="p-6 max-w-2xl w-full space-y-4">
+    <div className="p-6 max-w-2xl w-full space-y-4 overflow-y-auto">
       <h2 className="text-base font-semibold">Mailbox Settings</h2>
-      <Card className="p-4 space-y-3 text-xs">
+      <Card className="p-4 space-y-4 text-xs">
+        <div>
+          <label className="block mb-1 text-[var(--color-text-muted)]">Sender display name</label>
+          <Input
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            placeholder="Your Name"
+          />
+        </div>
         <label className="inline-flex items-center gap-2 cursor-pointer">
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
           Append email signature automatically
         </label>
-        <textarea
-          rows={5}
-          value={sig}
-          onChange={(e) => setSig(e.target.value)}
-          className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5 text-sm"
-        />
-        <Button size="sm" onClick={() => void save()}>
-          Save settings
+        <div>
+          <label className="block mb-1 text-[var(--color-text-muted)]">Signature HTML</label>
+          <textarea
+            rows={5}
+            value={sig}
+            onChange={(e) => setSig(e.target.value)}
+            className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5 text-sm"
+          />
+        </div>
+        <Button size="sm" onClick={() => void save()} disabled={saving}>
+          {saving ? 'Saving...' : 'Save settings'}
         </Button>
       </Card>
     </div>

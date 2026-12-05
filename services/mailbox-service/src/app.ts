@@ -31,6 +31,7 @@ const sendSchema = z.object({
   textBody: z.string().max(2_000_000).default(''),
   inReplyToThreadId: z.string().optional(),
   scheduledAt: z.string().datetime().optional(),
+  draftId: z.string().optional(),
   attachments: z
     .array(
       z.object({
@@ -126,6 +127,16 @@ export function createMailboxApp(deps: MailboxServiceDeps): Express {
     res.json({ folders });
   });
 
+  app.post('/mail/v1/folders', requireMailboxAuth, async (req: MailAuthRequest, res) => {
+    const body = z.object({ name: z.string().min(1).max(64) }).parse(req.body);
+    if (!deps.backend.createFolder) {
+      res.status(501).json({ error: { code: 'NOT_SUPPORTED', message: 'Custom folders not supported' } });
+      return;
+    }
+    const folder = await deps.backend.createFolder(req.mailboxEmail!, body.name);
+    res.status(201).json({ folder });
+  });
+
   app.get('/mail/v1/threads', requireMailboxAuth, async (req: MailAuthRequest, res) => {
     const rawPage = Number(req.query.page);
     const rawSize = Number(req.query.pageSize);
@@ -204,6 +215,7 @@ export function createMailboxApp(deps: MailboxServiceDeps): Express {
       textBody: parsed.textBody,
       ...(parsed.inReplyToThreadId !== undefined ? { inReplyToThreadId: parsed.inReplyToThreadId } : {}),
       ...(parsed.scheduledAt !== undefined ? { scheduledAt: parsed.scheduledAt } : {}),
+      ...(parsed.draftId !== undefined ? { draftId: parsed.draftId } : {}),
       ...(parsed.attachments !== undefined ? { attachments: parsed.attachments } : {}),
     });
     res.status(202).json({ message });
@@ -244,6 +256,19 @@ export function createMailboxApp(deps: MailboxServiceDeps): Express {
       ...(body.company !== undefined ? { company: body.company } : {}),
     });
     res.status(201).json({ contact });
+  });
+
+  app.delete('/mail/v1/contacts/:contactId', requireMailboxAuth, async (req: MailAuthRequest, res) => {
+    if (!deps.backend.deleteContact) {
+      res.status(501).json({ error: { code: 'NOT_SUPPORTED', message: 'Contact deletion not supported' } });
+      return;
+    }
+    const deleted = await deps.backend.deleteContact(req.mailboxEmail!, String(req.params.contactId ?? ''));
+    if (!deleted) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Contact not found' } });
+      return;
+    }
+    res.status(204).end();
   });
 
   app.get('/mail/v1/settings', requireMailboxAuth, async (req: MailAuthRequest, res) => {

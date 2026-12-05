@@ -20,6 +20,7 @@ export function ThreadReader({
   messages,
   onPatch,
   onReply,
+  onEditDraft,
   onDownloadAttachment,
 }: {
   messages: MessageDto[];
@@ -28,6 +29,7 @@ export function ThreadReader({
     patch: { isRead?: boolean; isStarred?: boolean; folder?: string }
   ) => void;
   onReply: (mode: 'reply' | 'replyAll' | 'forward', msg: MessageDto) => void;
+  onEditDraft?: (msg: MessageDto) => void;
   onDownloadAttachment: (messageId: string, partId: string, filename: string) => void;
 }) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(
@@ -59,6 +61,21 @@ export function ThreadReader({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {latest.folder === 'drafts' && onEditDraft ? (
+            <Button size="sm" variant="secondary" onClick={() => onEditDraft(latest)}>
+              Resume draft
+            </Button>
+          ) : null}
+          {(latest.folder === 'spam' || latest.folder === 'trash' || latest.folder === 'archive') ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              title="Move to Inbox"
+              onClick={() => onPatch(latest.id, { folder: 'inbox' })}
+            >
+              Move to Inbox
+            </Button>
+          ) : null}
           <Button
             size="icon"
             variant="ghost"
@@ -78,8 +95,10 @@ export function ThreadReader({
           <Button
             size="icon"
             variant="ghost"
-            title="Delete"
-            onClick={() => onPatch(latest.id, { folder: 'trash' })}
+            title={latest.folder === 'trash' ? 'Delete forever' : 'Move to Trash'}
+            onClick={() =>
+              onPatch(latest.id, { folder: latest.folder === 'trash' ? 'deleteForever' : 'trash' })
+            }
           >
             <Trash2 className="h-4 w-4" />
           </Button>

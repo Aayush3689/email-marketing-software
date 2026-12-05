@@ -12,6 +12,7 @@ import type {
 
 export interface MailboxBackend {
   listFolders(mailboxEmail: string): Promise<MailboxFolder[]>;
+  createFolder?(mailboxEmail: string, name: string): Promise<MailboxFolder>;
   listThreads(
     mailboxEmail: string,
     query: ThreadSearchQuery
@@ -46,6 +47,7 @@ export interface MailboxBackend {
       textBody: string;
       inReplyToThreadId?: string;
       scheduledAt?: string;
+      draftId?: string;
       attachments?: Array<{ filename: string; contentType: string; contentBase64: string }>;
     }
   ): Promise<MailMessage>;
@@ -63,6 +65,7 @@ export interface MailboxBackend {
   ): Promise<MailMessage | null>;
   listContacts(mailboxEmail: string): Promise<WebmailContact[]>;
   upsertContact(mailboxEmail: string, contact: { name: string; email: string; company?: string }): Promise<WebmailContact>;
+  deleteContact?(mailboxEmail: string, contactId: string): Promise<boolean>;
   getSettings(mailboxEmail: string): Promise<MailboxSettings>;
   updateSettings(mailboxEmail: string, patch: Partial<MailboxSettings>): Promise<MailboxSettings>;
   subscribeEvents(mailboxEmail: string, listener: (event: { type: string; unreadInbox: number }) => void): () => void;
@@ -411,6 +414,31 @@ export class InMemoryMailboxBackend implements MailboxBackend {
     list.push(rec);
     this.contacts.set(key, list);
     return rec;
+  }
+
+  async deleteContact(mailboxEmail: string, contactId: string): Promise<boolean> {
+    const key = mailboxEmail.toLowerCase();
+    const list = this.contacts.get(key) ?? [];
+    const filtered = list.filter((c) => c.id !== contactId);
+    if (filtered.length === list.length) return false;
+    this.contacts.set(key, filtered);
+    return true;
+  }
+
+  async createFolder(mailboxEmail: string, name: string): Promise<MailboxFolder> {
+    const key = mailboxEmail.toLowerCase();
+    const clean = name.trim().slice(0, 64);
+    const list = this.customFolders.get(key) ?? ['Receipts', 'Security'];
+    if (!list.includes(clean)) list.push(clean);
+    this.customFolders.set(key, list);
+    return {
+      id: clean.toLowerCase(),
+      name: clean,
+      imapPath: clean,
+      kind: 'custom',
+      unreadCount: 0,
+      totalCount: 0,
+    };
   }
 
   async getSettings(mailboxEmail: string): Promise<MailboxSettings> {

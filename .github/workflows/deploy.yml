@@ -15,6 +15,11 @@ on:
         description: "Optional: roll back directly to this previous release tag instead of deploying"
         required: false
         type: string
+      pull_images:
+        description: "Pull prebuilt GHCR images (true) or build locally on EC2 (false)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -50,6 +55,7 @@ jobs:
           TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag }}
           ROLLBACK_TAG: ${{ github.event.inputs.rollback_to_tag }}
+          PULL_IMAGES_INPUT: ${{ github.event.inputs.pull_images }}
           GHCR_TOKEN: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
           REPO_OWNER: ${{ github.repository_owner }}
@@ -57,16 +63,24 @@ jobs:
           set -euo pipefail
           REL_TAG="${INPUT_RELEASE_TAG:-sha-${TARGET_SHA:0:12}}"
           IMAGE_REGISTRY="ghcr.io/${REPO_OWNER,,}/fastconnect"
+          PULL_IMAGES_VAL="${PULL_IMAGES_INPUT:-true}"
           ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes "${EC2_USER}@${EC2_HOST}" bash -s <<EOF
           set -euo pipefail
           cd "${DEPLOY_PATH}"
-          echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
+          DOCKER_BIN="docker"
+          if ! docker info >/dev/null 2>&1 && sudo -n docker info >/dev/null 2>&1; then
+            DOCKER_BIN="sudo -n docker"
+          fi
+          export PULL_IMAGES="${PULL_IMAGES_VAL}"
+          if [[ "\${PULL_IMAGES}" == "true" ]]; then
+            echo "${GHCR_TOKEN}" | \${DOCKER_BIN} login ghcr.io -u "${GHCR_USER}" --password-stdin
+          fi
           export IMAGE_REGISTRY="${IMAGE_REGISTRY}"
           if [[ -n "${ROLLBACK_TAG}" ]]; then
             ./scripts/rollback-ec2.sh "${ROLLBACK_TAG}"
           else
             git fetch origin main
-            git checkout --detach "${TARGET_SHA}"
+            git checkout -B main "${TARGET_SHA}"
             chmod +x scripts/*.sh
             export RELEASE_TAG="${REL_TAG}"
             export GIT_SHA="${TARGET_SHA}"

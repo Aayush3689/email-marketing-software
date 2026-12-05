@@ -10,15 +10,29 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 DUMP_FILE="${BACKUP_DIR}/mailplat-${STAMP}.dump"
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
 
-mkdir -p "$BACKUP_DIR"
+mkdir -p "$BACKUP_DIR" 2>/dev/null || true
+if [[ ! -w "$BACKUP_DIR" ]]; then
+  BACKUP_DIR="${HOME}/.local/backups/mailplat"
+  DUMP_FILE="${BACKUP_DIR}/mailplat-${STAMP}.dump"
+  mkdir -p "$BACKUP_DIR"
+fi
 chmod 700 "$BACKUP_DIR"
 
 echo "[1/5] Creating custom-format pg_dump snapshot -> ${DUMP_FILE}"
 if command -v pg_dump >/dev/null 2>&1; then
   pg_dump --format=custom --no-owner --no-acl --file="$DUMP_FILE" "$DATABASE_URL"
 else
-  docker compose -f "${ROOT_DIR}/infrastructure/docker/docker-compose.yml" exec -T postgres \
-    pg_dump -U "${POSTGRES_USER:-mailplat}" -d "${POSTGRES_DB:-mailplat}" --format=custom --no-owner --no-acl > "$DUMP_FILE"
+  DOCKER_BIN="docker"
+  if ! docker info >/dev/null 2>&1 && sudo -n docker info >/dev/null 2>&1; then
+    DOCKER_BIN="sudo -n docker"
+  fi
+  if [[ -f "${ROOT_DIR}/.env" ]]; then
+    $DOCKER_BIN compose --env-file "${ROOT_DIR}/.env" -f "${ROOT_DIR}/infrastructure/docker/docker-compose.yml" exec -T postgres \
+      pg_dump -U "${POSTGRES_USER:-mailplat}" -d "${POSTGRES_DB:-mailplat}" --format=custom --no-owner --no-acl > "$DUMP_FILE"
+  else
+    $DOCKER_BIN compose -f "${ROOT_DIR}/infrastructure/docker/docker-compose.yml" exec -T postgres \
+      pg_dump -U "${POSTGRES_USER:-mailplat}" -d "${POSTGRES_DB:-mailplat}" --format=custom --no-owner --no-acl > "$DUMP_FILE"
+  fi
 fi
 chmod 600 "$DUMP_FILE"
 

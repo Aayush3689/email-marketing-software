@@ -244,9 +244,15 @@ services:
     restart: unless-stopped
     env_file:
       - ../../.env
+    environment:
+      DOVECOT_IMAP_HOST: ${DOVECOT_IMAP_HOST:-dovecot}
+      DOVECOT_IMAP_PORT: ${DOVECOT_IMAP_PORT:-993}
+      DOVECOT_IMAP_SECURE: ${DOVECOT_IMAP_SECURE:-}
     command: ["node", "services/mailbox-service/dist/index.js"]
     ports:
       - "127.0.0.1:4100:4100"
+    volumes:
+      - spooldata:/var/spool/mailplat
     depends_on:
       postgres:
         condition: service_healthy
