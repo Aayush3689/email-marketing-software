@@ -7,6 +7,7 @@ import type {
   ContactImportJobItem,
   CustomFieldDef,
   DnsCheckState,
+  DnsOnboardingProviderCapability,
   DnsRecordEvaluation,
   DkimKeySummary,
   DomainDeliverabilityMetrics,
@@ -212,7 +213,7 @@ export interface DomainAuditEventItem {
 
 export interface DomainDetailResponse {
   domain: DomainItem;
-  dnsRecords: Array<{ type: string; host?: string; name?: string; value: string; purpose?: string; ttl?: number }>;
+  dnsRecords: DnsRecordDescriptor[];
   diagnostics: {
     checkedAt: string | null;
     records: DnsRecordEvaluation[];
@@ -223,6 +224,7 @@ export interface DomainDetailResponse {
   history: DomainDnsCheckHistoryItem[];
   auditEvents: DomainAuditEventItem[];
   notifications: DomainNotification[];
+  onboardingProviders?: DnsOnboardingProviderCapability[];
   infra: {
     heloDomain: string;
     publicIp: string | null;
@@ -467,7 +469,12 @@ export const api = {
   },
   getDomain: (id: string) => apiFetch<DomainDetailResponse>(`/v1/domains/${id}`),
   createDomain: (body: { domainName: string; sendingEnabled: boolean; hostingEnabled: boolean }) =>
-    apiFetch<{ domain: DomainItem; dnsRecords?: DnsRecordDescriptor[]; dkimKeys?: DkimKeySummary[] }>('/v1/domains', {
+    apiFetch<{
+      domain: DomainItem;
+      dnsRecords?: DnsRecordDescriptor[];
+      dkimKeys?: DkimKeySummary[];
+      onboardingProviders?: DnsOnboardingProviderCapability[];
+    }>('/v1/domains', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

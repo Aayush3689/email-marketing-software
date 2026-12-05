@@ -102,14 +102,197 @@ jobs:
           docker build -f infrastructure/dovecot/Dockerfile -t "${IMAGE_PREFIX}-dovecot:${TAG}" infrastructure/dovecot
           docker build -f infrastructure/docker/Dockerfile.mail-engine -t "${IMAGE_PREFIX}-mta:${TAG}" .
 
+      - name: Cache Trivy vulnerability database
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/trivy-cache
+          key: trivy-db-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            trivy-db-${{ runner.os }}-
+
       - name: Vulnerability scan (Trivy) on Node & MTA images
+        id: trivy
+        env:
+          TRIVY_IMAGE: aquasec/trivy:0.77.0
+          TRIVY_CACHE_DIR: ${{ runner.temp }}/trivy-cache
+          REPORT_DIR: ${{ github.workspace }}/.trivy-reports
+          VULN_EXIT_CODE: '42'
         run: |
+          set -uo pipefail
+          mkdir -p "${TRIVY_CACHE_DIR}" "${REPORT_DIR}"
           TAG="${{ steps.meta.outputs.tag }}"
           IMAGE_PREFIX="${{ steps.meta.outputs.image_prefix }}"
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasecurity/trivy:latest image \
-            --exit-code 1 --ignore-unfixed --severity CRITICAL "${IMAGE_PREFIX}-node:${TAG}"
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasecurity/trivy:latest image \
-            --exit-code 1 --ignore-unfixed --severity CRITICAL "${IMAGE_PREFIX}-mta:${TAG}"
+
+          echo "Pulling official Trivy scanner ${TRIVY_IMAGE}..."
+          if ! docker pull "${TRIVY_IMAGE}"; then
+            echo "::error::Trivy scanner failure: unable to pull ${TRIVY_IMAGE}."
+            exit 2
+          fi
+
+          scan_image() {
+            local target="$1"
+            local image="$2"
+            local json_file="${REPORT_DIR}/trivy-${target}.json"
+
+            echo "=== Scanning ${target} (${image}) for OS packages & application dependencies (CRITICAL, HIGH) ==="
+
+            # 1. Machine-readable SARIF report (all CRITICAL & HIGH findings)
+            if ! docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "${TRIVY_CACHE_DIR}:/root/.cache" \
+              -v "${REPORT_DIR}:/reports" \
+              "${TRIVY_IMAGE}" image \
+                --scanners vuln \
+                --pkg-types os,library \
+                --severity CRITICAL,HIGH \
+                --format sarif \
+                --output "/reports/trivy-${target}.sarif" \
+                --exit-code 0 \
+                "${image}"; then
+              echo "::error::Trivy scanner failure while generating SARIF report for ${image} (scanner/infrastructure error)."
+              return 2
+            fi
+
+            # 2. Machine-readable JSON report for policy accounting
+            if ! docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "${TRIVY_CACHE_DIR}:/root/.cache" \
+              -v "${REPORT_DIR}:/reports" \
+              "${TRIVY_IMAGE}" image \
+                --scanners vuln \
+                --pkg-types os,library \
+                --severity CRITICAL,HIGH \
+                --format json \
+                --output "/reports/trivy-${target}.json" \
+                --exit-code 0 \
+                "${image}"; then
+              echo "::error::Trivy scanner failure while generating JSON report for ${image} (scanner/infrastructure error)."
+              return 2
+            fi
+
+            # 3. Human-readable table summary in CI logs (CRITICAL & HIGH)
+            if ! docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "${TRIVY_CACHE_DIR}:/root/.cache" \
+              "${TRIVY_IMAGE}" image \
+                --scanners vuln \
+                --pkg-types os,library \
+                --severity CRITICAL,HIGH \
+                --format table \
+                --exit-code 0 \
+                "${image}"; then
+              echo "::error::Trivy scanner failure while printing table summary for ${image} (scanner/infrastructure error)."
+              return 2
+            fi
+
+            # 4. Evaluate CRITICAL & HIGH vulnerability counts
+            local summary_line
+            summary_line="$(python3 -c '
+            import json, sys
+            with open(sys.argv[1], "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            crit_total = crit_fixable = high_total = high_fixable = 0
+            for result in data.get("Results") or []:
+                for vuln in result.get("Vulnerabilities") or []:
+                    sev = vuln.get("Severity")
+                    fixable = bool((vuln.get("FixedVersion") or "").strip())
+                    if sev == "CRITICAL":
+                        crit_total += 1
+                        if fixable:
+                            crit_fixable += 1
+                    elif sev == "HIGH":
+                        high_total += 1
+                        if fixable:
+                            high_fixable += 1
+            print(f"{crit_total} {crit_fixable} {high_total} {high_fixable}")
+            ' "${json_file}")" || {
+              echo "::error::Failed to parse Trivy JSON report for ${image} (scanner output error)."
+              return 2
+            }
+
+            read -r crit_total crit_fixable high_total high_fixable <<< "${summary_line}"
+            {
+              echo "### Vulnerability Scan: ${target} (\`${image}\`)"
+              echo "| Severity | Total | Fixable | Policy Action |"
+              echo "| --- | ---: | ---: | --- |"
+              echo "| CRITICAL | ${crit_total} | ${crit_fixable} | Fail gate on fixable CRITICAL |"
+              echo "| HIGH | ${high_total} | ${high_fixable} | Reported in SARIF & warning annotation |"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            if [ "${high_total}" -gt 0 ]; then
+              echo "::warning::${image}: detected ${high_total} HIGH vulnerability(ies) (${high_fixable} fixable). Review SARIF report / Security tab."
+            fi
+            if [ "${crit_total}" -gt "${crit_fixable}" ]; then
+              unfixed_crit=$((crit_total - crit_fixable))
+              echo "::warning::${image}: detected ${unfixed_crit} unfixed CRITICAL vulnerability(ies) awaiting upstream fixes."
+            fi
+
+            # 5. Enforce security policy gate with distinct vulnerability exit code
+            set +e
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "${TRIVY_CACHE_DIR}:/root/.cache" \
+              "${TRIVY_IMAGE}" image \
+                --scanners vuln \
+                --pkg-types os,library \
+                --severity CRITICAL \
+                --ignore-unfixed \
+                --exit-code "${VULN_EXIT_CODE}" \
+                "${image}"
+            local gate_rc=$?
+            set -e
+
+            if [ "${gate_rc}" -eq "${VULN_EXIT_CODE}" ]; then
+              echo "::error::SECURITY GATE FAILED (${target}): ${crit_fixable} fixable CRITICAL vulnerability(ies) found in ${image} (trivy exit=${gate_rc})."
+              return 1
+            elif [ "${gate_rc}" -ne 0 ]; then
+              echo "::error::SCANNER ERROR (${target}): Trivy exited unexpectedly with code ${gate_rc} (distinct from vulnerability exit code ${VULN_EXIT_CODE})."
+              return 2
+            fi
+
+            echo "Security gate passed for ${image}: 0 fixable CRITICAL vulnerabilities (CRITICAL total=${crit_total}, HIGH total=${high_total})."
+            return 0
+          }
+
+          scan_node_rc=0
+          scan_mta_rc=0
+
+          scan_image "node" "${IMAGE_PREFIX}-node:${TAG}" || scan_node_rc=$?
+          scan_image "mta" "${IMAGE_PREFIX}-mta:${TAG}" || scan_mta_rc=$?
+
+          if [ "${scan_node_rc}" -eq 2 ] || [ "${scan_mta_rc}" -eq 2 ]; then
+            echo "::error::Trivy scan aborted due to scanner/infrastructure error (node_rc=${scan_node_rc}, mta_rc=${scan_mta_rc})."
+            exit 2
+          fi
+          if [ "${scan_node_rc}" -ne 0 ] || [ "${scan_mta_rc}" -ne 0 ]; then
+            echo "::error::Trivy security gate failed due to confirmed CRITICAL vulnerabilities (node_rc=${scan_node_rc}, mta_rc=${scan_mta_rc})."
+            exit 1
+          fi
+
+      - name: Upload Trivy SARIF report (Node API) to GitHub Security
+        if: always() && hashFiles('.trivy-reports/trivy-node.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: .trivy-reports/trivy-node.sarif
+          category: trivy-node-api
+
+      - name: Upload Trivy SARIF report (Rust MTA) to GitHub Security
+        if: always() && hashFiles('.trivy-reports/trivy-mta.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: .trivy-reports/trivy-mta.sarif
+          category: trivy-rust-mta
+
+      - name: Upload Trivy scan artifacts
+        if: always() && hashFiles('.trivy-reports/*') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-vulnerability-reports
+          path: .trivy-reports/
+          retention-days: 14
 
       - name: Push immutable SHA-tagged images
         if: github.event_name == 'push'

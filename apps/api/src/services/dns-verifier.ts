@@ -126,16 +126,20 @@ export function normalizeDnsHost(host: string): string {
   return normalizeDomainName(host);
 }
 
+function stripOuterQuotes(segment: string): string {
+  let s = segment.replace(/\r?\n/g, '').trim();
+  while (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    s = s.slice(1, -1);
+  }
+  return s;
+}
+
 /**
- * Normalizes a TXT record value: trims surrounding whitespace, strips balanced outer quotes,
+ * Normalizes a TXT record value: trims surrounding whitespace, strips redundant outer quotes,
  * and normalizes CRLF/tabs while preserving meaningful payload characters (e.g. DKIM base64).
  */
 export function normalizeTxtValue(raw: string): string {
-  let s = raw.replace(/\r?\n/g, '').trim();
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    s = s.slice(1, -1).trim();
-  }
-  return s;
+  return stripOuterQuotes(raw).trim();
 }
 
 export function isPrivateOrReservedIp(ip: string): boolean {
@@ -194,7 +198,8 @@ function sanitizeTxtChunks(chunks: string[][]): string[] {
   const out: string[] = [];
   let totalBytes = 0;
   for (const parts of limited) {
-    const joined = normalizeTxtValue(parts.join(''));
+    // Strip outer quotes on individual DNS TXT segments before concatenating >255-byte chunks
+    const joined = normalizeTxtValue(parts.map((p) => stripOuterQuotes(p)).join(''));
     totalBytes += Buffer.byteLength(joined, 'utf8');
     if (totalBytes > MAX_TXT_TOTAL_BYTES) break;
     out.push(joined);
@@ -470,7 +475,27 @@ export interface SpfEvaluation {
   authorizesInfra: boolean;
   duplicateFound: boolean;
   errorCode: DnsErrorCode;
+  mergeSuggestion?: string | null;
   remediation: string;
+}
+
+export function deriveExpectedSpfToken(infra: InfraDnsConfig, resolvedHeloIps: string[] = []): string {
+  if (infra.spfIncludeDomain) return `include:${infra.spfIncludeDomain}`;
+  if (infra.publicIp) return `ip4:${infra.publicIp}`;
+  if (resolvedHeloIps.length > 0 && resolvedHeloIps[0]) return `ip4:${resolvedHeloIps[0]}`;
+  return `a:${infra.heloDomain}`;
+}
+
+export function buildMergedSpfRecord(existingRecord: string, expectedToken: string): string {
+  const tokens = existingRecord.trim().split(/\s+/).filter(Boolean);
+  if (tokens.some((t) => t.replace(/^[+\-~?]/, '').toLowerCase() === expectedToken.toLowerCase())) {
+    return existingRecord.trim();
+  }
+  const allIdx = tokens.findIndex((t) => /^[+\-~?]?all$/i.test(t));
+  if (allIdx >= 0) {
+    return [...tokens.slice(0, allIdx), expectedToken, ...tokens.slice(allIdx)].join(' ');
+  }
+  return [...tokens, expectedToken, '~all'].join(' ');
 }
 
 const VALID_SPF_MECHANISM_RX =
@@ -502,11 +527,7 @@ export function evaluateSpfRecords(
   resolvedHeloIps: string[] = []
 ): SpfEvaluation {
   const spfRecords = txtRecords.map(normalizeTxtValue).filter((r) => /^v=spf1(?:\s|$)/i.test(r));
-  const expectedToken = infra.spfIncludeDomain
-    ? `include:${infra.spfIncludeDomain}`
-    : infra.publicIp
-      ? `ip4:${infra.publicIp}`
-      : `a:${infra.heloDomain}`;
+  const expectedToken = deriveExpectedSpfToken(infra, resolvedHeloIps);
 
   if (spfRecords.length === 0) {
     return {
@@ -516,6 +537,7 @@ export function evaluateSpfRecords(
       authorizesInfra: false,
       duplicateFound: false,
       errorCode: 'NODATA',
+      mergeSuggestion: null,
       remediation: `No SPF record found. Publish TXT on ${domain}: "v=spf1 ${expectedToken} -all"`,
     };
   }
@@ -528,6 +550,7 @@ export function evaluateSpfRecords(
       authorizesInfra: false,
       duplicateFound: true,
       errorCode: 'INVALID_FORMAT',
+      mergeSuggestion: null,
       remediation: `Multiple SPF records detected (${spfRecords.length}). RFC 7208 permits only one v=spf1 record — merge them into a single TXT record.`,
     };
   }
@@ -543,6 +566,7 @@ export function evaluateSpfRecords(
       authorizesInfra: false,
       duplicateFound: false,
       errorCode: 'INVALID_FORMAT',
+      mergeSuggestion: null,
       remediation: `Invalid SPF syntax token(s): ${invalidTokens.join(', ')}. Fix malformed mechanisms in your TXT record.`,
     };
   }
@@ -589,11 +613,13 @@ export function evaluateSpfRecords(
       authorizesInfra,
       duplicateFound: false,
       errorCode: 'LIMIT_EXCEEDED',
+      mergeSuggestion: null,
       remediation: `SPF exceeds the RFC 7208 limit of 10 DNS lookups (${lookupCount} found). Flatten or remove unused include/mx/a mechanisms.`,
     };
   }
 
   if (!authorizesInfra) {
+    const merged = buildMergedSpfRecord(raw, expectedToken);
     return {
       status: 'fail',
       records: spfRecords,
@@ -601,7 +627,8 @@ export function evaluateSpfRecords(
       authorizesInfra: false,
       duplicateFound: false,
       errorCode: 'MISMATCH',
-      remediation: `SPF record does not authorize FastConnect sending infrastructure (${expectedToken}). Add "${expectedToken}" to your SPF record.`,
+      mergeSuggestion: merged,
+      remediation: `Existing SPF record (${raw}) does not authorize FastConnect (${expectedToken}). Merge them into a single TXT record: "${merged}"`,
     };
   }
 
@@ -613,6 +640,7 @@ export function evaluateSpfRecords(
       authorizesInfra,
       duplicateFound: false,
       errorCode: 'OK',
+      mergeSuggestion: null,
       remediation: 'SPF uses "+all", which allows any server to spoof your domain. Replace with "~all" or "-all".',
     };
   }
@@ -625,6 +653,7 @@ export function evaluateSpfRecords(
       authorizesInfra,
       duplicateFound: false,
       errorCode: 'OK',
+      mergeSuggestion: null,
       remediation: `SPF uses ${lookupCount}/10 DNS lookups (approaching the RFC 7208 limit). Avoid adding more include statements.`,
     };
   }
@@ -636,6 +665,7 @@ export function evaluateSpfRecords(
     authorizesInfra: true,
     duplicateFound: false,
     errorCode: 'OK',
+    mergeSuggestion: null,
     remediation: '',
   };
 }
@@ -665,11 +695,7 @@ export async function resolveSpfPolicy(
   let totalLookups = 0;
   let authorizesInfra = baseEval.authorizesInfra;
   const candidateSet = new Set(candidateIps);
-  const expectedToken = infra.spfIncludeDomain
-    ? `include:${infra.spfIncludeDomain}`
-    : infra.publicIp
-      ? `ip4:${infra.publicIp}`
-      : `a:${infra.heloDomain}`;
+  const expectedToken = deriveExpectedSpfToken(infra, candidateIps);
 
   async function walk(targetDomain: string, recordsForDomain: string[], depth: number): Promise<void> {
     if (depth > MAX_SPF_RECURSION_DEPTH || totalLookups > MAX_SPF_DNS_LOOKUPS + 2) return;
@@ -708,6 +734,13 @@ export async function resolveSpfPolicy(
         const mxRes = await adapter.resolveMx(host, opts);
         if (mxRes.records.some((m) => m.exchange === infra.heloDomain)) {
           authorizesInfra = true;
+        } else {
+          for (const mxItem of mxRes.records.slice(0, 5)) {
+            const mxARes = await adapter.resolve4(mxItem.exchange, opts);
+            if (mxARes.records.some((ip) => candidateSet.has(ip))) {
+              authorizesInfra = true;
+            }
+          }
         }
       } else if (clean.startsWith('include:') || clean.startsWith('redirect=')) {
         const nextDomain = normalizeDnsHost(
@@ -732,11 +765,14 @@ export async function resolveSpfPolicy(
       authorizesInfra,
       duplicateFound: false,
       errorCode: 'LIMIT_EXCEEDED',
+      mergeSuggestion: null,
       remediation: `SPF exceeds the RFC 7208 limit of 10 DNS lookups across includes (${totalLookups} found). Flatten or remove unused include/mx/a mechanisms.`,
     };
   }
 
   if (!authorizesInfra) {
+    const existingRaw = baseEval.records[0] ?? '';
+    const merged = existingRaw ? buildMergedSpfRecord(existingRaw, expectedToken) : null;
     return {
       status: 'fail',
       records: baseEval.records,
@@ -744,7 +780,10 @@ export async function resolveSpfPolicy(
       authorizesInfra: false,
       duplicateFound: false,
       errorCode: 'MISMATCH',
-      remediation: `SPF record does not authorize FastConnect sending infrastructure (${expectedToken}). Add "${expectedToken}" to your SPF record.`,
+      mergeSuggestion: merged,
+      remediation: merged
+        ? `Your existing SPF record does not authorize FastConnect (${expectedToken}). Merge them into a single TXT record: "${merged}"`
+        : `SPF record does not authorize FastConnect sending infrastructure (${expectedToken}). Add "${expectedToken}" to your SPF record.`,
     };
   }
 
@@ -760,6 +799,7 @@ export async function resolveSpfPolicy(
       authorizesInfra: true,
       duplicateFound: false,
       errorCode: 'OK',
+      mergeSuggestion: null,
       remediation: `SPF uses ${totalLookups}/10 DNS lookups (approaching the RFC 7208 limit). Avoid adding more include statements.`,
     };
   }
@@ -771,6 +811,7 @@ export async function resolveSpfPolicy(
     authorizesInfra: true,
     duplicateFound: false,
     errorCode: 'OK',
+    mergeSuggestion: null,
     remediation: '',
   };
 }
@@ -1039,20 +1080,29 @@ export function computeDomainIndependentStatus(params: {
         : 'warning'
       : 'pending';
 
+  const activeSpfFail = params.sendingEnabled && params.spfStatus === 'fail';
+  const activeDkimFail = params.sendingEnabled && params.dkimStatus === 'fail';
+  const activeMxFail = params.hostingEnabled && params.mxStatus === 'fail';
+
   const dnsVerificationStatus: DnsCheckState =
-    params.spfStatus === 'fail' || params.dkimStatus === 'fail' || (params.hostingEnabled && params.mxStatus === 'fail')
+    activeSpfFail || activeDkimFail || activeMxFail
       ? 'fail'
-      : params.spfStatus === 'unchecked' && params.dkimStatus === 'unchecked'
+      : (!params.sendingEnabled || (params.spfStatus === 'unchecked' && params.dkimStatus === 'unchecked')) &&
+          (!params.hostingEnabled || params.mxStatus === 'unchecked')
         ? 'unchecked'
-        : params.spfStatus === 'warn' || params.dkimStatus === 'warn' || params.dmarcStatus === 'warn' || params.ptrStatus === 'fail'
+        : (params.sendingEnabled && (params.spfStatus === 'warn' || params.dkimStatus === 'warn')) ||
+            (params.hostingEnabled && params.mxStatus === 'warn') ||
+            params.dmarcStatus === 'fail'
           ? 'warn'
           : 'pass';
 
   let authHealthStatus: DomainIndependentStatus['authHealthStatus'] = 'unknown';
-  if (params.spfStatus === 'fail' || params.dkimStatus === 'fail' || params.dmarcStatus === 'fail') {
+  if (!params.sendingEnabled) {
+    authHealthStatus = 'not_configured';
+  } else if (params.spfStatus === 'fail' || params.dkimStatus === 'fail' || params.dmarcStatus === 'fail') {
     authHealthStatus = 'failed';
   } else if (params.spfStatus === 'pass' && params.dkimStatus === 'pass') {
-    authHealthStatus = params.dmarcStatus === 'pass' ? 'verified' : 'warning';
+    authHealthStatus = 'verified';
   } else if (params.spfStatus !== 'unchecked' || params.dkimStatus !== 'unchecked') {
     authHealthStatus = 'warning';
   }
@@ -1065,7 +1115,7 @@ export function computeDomainIndependentStatus(params: {
   } else if (params.spfStatus === 'fail' || params.dkimStatus === 'fail') {
     sendingReadiness = 'blocked';
   } else if (params.spfStatus === 'pass' && params.dkimStatus === 'pass') {
-    sendingReadiness = params.dmarcStatus === 'warn' || params.ptrStatus === 'fail' ? 'warning' : 'ready';
+    sendingReadiness = params.dmarcStatus === 'fail' ? 'warning' : 'ready';
   } else {
     sendingReadiness = 'not_ready';
   }
@@ -1167,6 +1217,7 @@ export async function runFullDomainDiagnostics(
       ? 'error'
       : 'not_found';
 
+  const ownershipVerifiedPreviouslyOrNow = ownershipMatched || Boolean(input.ownershipVerifiedAt);
   const records: DnsRecordEvaluation[] = [
     {
       id: 'ownership',
@@ -1176,8 +1227,13 @@ export async function runFullDomainDiagnostics(
       expected: input.verificationToken,
       detected: verifyTxtRes.records.length > 0 ? verifyTxtRes.records : (publicVerifyTxtRes?.records ?? []),
       status: ownershipStatus,
-      required: true,
+      required: !ownershipVerifiedPreviouslyOrNow,
+      requirementTier: ownershipVerifiedPreviouslyOrNow ? 'optional' : 'mandatory',
+      configuredFor: 'ownership',
+      managedBy: 'customer',
+      existingRecordDetected: (verifyTxtRes.records.length > 0 || (publicVerifyTxtRes?.records.length ?? 0) > 0),
       purpose: 'Domain ownership verification',
+      whyNeeded: 'Proves you control this domain so FastConnect can authorize sending from addresses on it.',
       propagationStatus: ownershipPropagation,
       resolver: publicVerifyTxtRes ? 'system + 8.8.8.8' : 'system',
       error: verifyTxtRes.error,
@@ -1190,10 +1246,10 @@ export async function runFullDomainDiagnostics(
       cached: Boolean(verifyTxtRes.cached),
       ...(verifyTxtRes.latencyMs !== undefined ? { latencyMs: verifyTxtRes.latencyMs } : {}),
       remediation: ownershipExpired
-        ? 'Verification token has expired. Click "Regenerate Verification Token" to issue a fresh token.'
+        ? 'Verification token has expired. Regenerate a new verification token and update the TXT record.'
         : ownershipMatched
           ? ''
-          : `Publish exact TXT record at ${verifyHost} with value "${input.verificationToken}" and allow DNS propagation.`,
+          : `Add this TXT record at ${verifyHost} with value "${input.verificationToken}" and click Verify Ownership.`,
       checkedAt,
     },
   ];
@@ -1203,11 +1259,7 @@ export async function runFullDomainDiagnostics(
   const spfRes = spfTargetHost === domain ? apexTxtRes : await adapter.resolveTxt(spfTargetHost, opts);
   const candidateIps = [...(infra.publicIp ? [infra.publicIp] : []), ...heloARes.records];
   const spfEval = await resolveSpfPolicy(spfTargetHost, spfRes.records, adapter, infra, candidateIps, opts);
-  const expectedSpfToken = infra.spfIncludeDomain
-    ? `include:${infra.spfIncludeDomain}`
-    : infra.publicIp
-      ? `ip4:${infra.publicIp}`
-      : `a:${infra.heloDomain}`;
+  const expectedSpfToken = deriveExpectedSpfToken(infra, heloARes.records);
 
   records.push({
     id: 'spf',
@@ -1218,7 +1270,13 @@ export async function runFullDomainDiagnostics(
     detected: spfEval.records.length > 0 ? spfEval.records : spfRes.records.filter((r) => r.toLowerCase().includes('spf')),
     status: spfRes.error ? 'fail' : spfEval.status,
     required: input.sendingEnabled,
-    purpose: 'SPF sender authorization',
+    requirementTier: input.sendingEnabled ? 'mandatory' : 'optional',
+    configuredFor: 'outbound',
+    managedBy: 'customer',
+    existingRecordDetected: spfEval.records.length > 0,
+    mergeSuggestion: spfEval.mergeSuggestion ?? null,
+    purpose: 'SPF — Authorize FastConnect to send emails',
+    whyNeeded: 'Tells receiving mail servers that FastConnect infrastructure is authorized to send email for your domain.',
     propagationStatus: spfEval.records.length > 0 ? 'propagated' : spfRes.error ? 'error' : 'not_found',
     resolver: 'system',
     error: spfRes.error,
@@ -1241,11 +1299,16 @@ export async function runFullDomainDiagnostics(
       category: 'dkim',
       type: 'TXT',
       host: `${activeSel}._domainkey.${domain}`,
-      expected: 'Provision DKIM keypair via DKIM rotation before publishing DNS TXT',
+      expected: 'Generate a DKIM signing key first before publishing the DNS TXT record',
       detected: [],
       status: 'warn',
       required: input.sendingEnabled,
-      purpose: 'DKIM cryptographic signing key',
+      requirementTier: input.sendingEnabled ? 'mandatory' : 'optional',
+      configuredFor: 'outbound',
+      managedBy: 'customer',
+      existingRecordDetected: false,
+      purpose: 'DKIM — Cryptographic email signing',
+      whyNeeded: 'Cryptographically signs every outgoing email so receiving providers confirm authenticity.',
       propagationStatus: 'unchecked',
       resolver: 'none',
       error: null,
@@ -1260,7 +1323,11 @@ export async function runFullDomainDiagnostics(
 
     for (const { key, txt } of dkimLookups) {
       const expectedNorm = extractNormalizedDkimPublicKeyBase64(key.publicKeyDnsTxt);
-      const parsedRecords = txt.records.map((raw) => ({
+      const dkimCandidateTxts = txt.records.filter(
+        (raw) => /(?:^|;|\s)p=/i.test(raw) || /v=DKIM1/i.test(raw)
+      );
+      const candidateList = dkimCandidateTxts.length > 0 ? dkimCandidateTxts : txt.records;
+      const parsedRecords = candidateList.map((raw) => ({
         raw,
         parsed: extractNormalizedDkimPublicKeyBase64(raw),
       }));
@@ -1281,13 +1348,13 @@ export async function runFullDomainDiagnostics(
           : `DNS resolver error checking ${key.dnsRecordName}: ${txt.error}`;
       } else if (txt.records.length === 0) {
         errorCode = txt.errorCode ?? 'NODATA';
-        remediation = `Missing record: publish TXT record at ${key.dnsRecordName} with value "${key.publicKeyDnsTxt}".`;
+        remediation = `DKIM record not found at ${key.dnsRecordName}. Add the TXT record and verify again.`;
       } else if (validParsed.length === 0) {
         errorCode = 'INVALID_FORMAT';
         remediation = `Invalid DKIM TXT format or unsupported key algorithm at ${key.dnsRecordName}. Expected v=DKIM1; k=${key.algorithm === 'ed25519' ? 'ed25519' : 'rsa'}; p=...`;
       } else if (distinctKeys.size > 1 || (validParsed.length > 0 && validParsed.length < parsedRecords.length)) {
         errorCode = 'INVALID_FORMAT';
-        remediation = `Multiple conflicting DKIM TXT records found at ${key.dnsRecordName}. Remove stale records so only one matching key remains.`;
+        remediation = `Multiple conflicting DKIM TXT records found at ${key.dnsRecordName}. Remove stale records so only the active key remains.`;
       } else {
         const onlyKey = validParsed[0]!;
         const detectedCanonical = onlyKey.parsed.canonicalPkcs1Base64;
@@ -1295,16 +1362,16 @@ export async function runFullDomainDiagnostics(
           matched = true;
           errorCode = 'OK';
         } else if (
-          txt.records.length === 1 &&
-          txt.records[0]!.replace(/\s+/g, '') === key.publicKeyDnsTxt.replace(/\s+/g, '')
+          candidateList.length === 1 &&
+          candidateList[0]!.replace(/\s+/g, '') === key.publicKeyDnsTxt.replace(/\s+/g, '')
         ) {
           matched = true;
           errorCode = 'OK';
         } else {
           errorCode = 'MISMATCH';
-          const expFp = expectedNorm.sha256Fingerprint ? expectedNorm.sha256Fingerprint.slice(0, 16) : 'unknown';
-          const detFp = onlyKey.parsed.sha256Fingerprint ? onlyKey.parsed.sha256Fingerprint.slice(0, 16) : 'unknown';
-          remediation = `Wrong public key at ${key.dnsRecordName}: DNS key sha256:${detFp}... does not match active DB key sha256:${expFp}.... Update DNS TXT to match the active key.`;
+          const expFp = expectedNorm.sha256Fingerprint ? expectedNorm.sha256Fingerprint.slice(0, 12) : 'unknown';
+          const detFp = onlyKey.parsed.sha256Fingerprint ? onlyKey.parsed.sha256Fingerprint.slice(0, 12) : 'unknown';
+          remediation = `Published DKIM key (${detFp}...) at ${key.dnsRecordName} does not match the active key (${expFp}...) stored for this domain. Update your DNS TXT value to match the expected key.`;
         }
       }
 
@@ -1322,7 +1389,12 @@ export async function runFullDomainDiagnostics(
         detected: txt.records,
         status,
         required: key.status === 'active' && input.sendingEnabled,
-        purpose: `DKIM signing key (selector: ${key.selector})`,
+        requirementTier: key.status === 'active' && input.sendingEnabled ? 'mandatory' : 'optional',
+        configuredFor: 'outbound',
+        managedBy: 'customer',
+        existingRecordDetected: txt.records.length > 0,
+        purpose: `DKIM — Cryptographic signing key (selector: ${key.selector})`,
+        whyNeeded: 'Allows Gmail, Outlook, and other mailbox providers to verify every outgoing message came from your domain.',
         propagationStatus: txt.records.length > 0 ? 'propagated' : txt.error ? 'error' : 'not_found',
         resolver: 'system',
         error: errorDetail,
@@ -1341,6 +1413,16 @@ export async function runFullDomainDiagnostics(
     spfPass: spfEval.status === 'pass',
     dkimPass: activeDkimStatus === 'pass',
   });
+  const dmarcExistsValid = dmarcEval.records.length > 0 && dmarcEval.errorCode === 'OK';
+  const existingDmarcSummary = dmarcEval.policy
+    ? `p=${dmarcEval.policy}; aspf=${dmarcEval.aspf}; adkim=${dmarcEval.adkim}${dmarcEval.rua ? `; rua=${dmarcEval.rua}` : ''}`
+    : null;
+  const dmarcRemediation = dmarcTxtRes.error
+    ? `DNS lookup error for _dmarc.${domain}: ${dmarcTxtRes.error}`
+    : dmarcExistsValid && dmarcEval.policy === 'none'
+      ? 'Existing monitoring policy (p=none) detected. This satisfies basic DMARC requirements without blocking legitimate mail; you can tighten to p=quarantine once SPF and DKIM pass consistently.'
+      : dmarcEval.remediation;
+
   records.push({
     id: 'dmarc',
     category: 'dmarc',
@@ -1350,7 +1432,13 @@ export async function runFullDomainDiagnostics(
     detected: dmarcEval.records,
     status: dmarcTxtRes.error ? 'fail' : dmarcEval.status,
     required: false,
-    purpose: 'DMARC policy & alignment reporting',
+    requirementTier: input.sendingEnabled ? 'recommended' : 'optional',
+    configuredFor: 'outbound',
+    managedBy: 'customer',
+    existingRecordDetected: dmarcEval.records.length > 0,
+    existingPolicySummary: existingDmarcSummary,
+    purpose: 'DMARC — Domain alignment & reporting policy',
+    whyNeeded: 'Instructs receiving servers how to handle unauthenticated mail and sends aggregate delivery reports.',
     propagationStatus: dmarcEval.records.length > 0 ? 'propagated' : dmarcTxtRes.error ? 'error' : 'not_found',
     resolver: 'system',
     error: dmarcTxtRes.error,
@@ -1358,11 +1446,11 @@ export async function runFullDomainDiagnostics(
     ttl: dmarcTxtRes.ttl ?? null,
     cached: Boolean(dmarcTxtRes.cached),
     ...(dmarcTxtRes.latencyMs !== undefined ? { latencyMs: dmarcTxtRes.latencyMs } : {}),
-    remediation: dmarcTxtRes.error ? `DNS lookup error for _dmarc.${domain}: ${dmarcTxtRes.error}` : dmarcEval.remediation,
+    remediation: dmarcRemediation,
     checkedAt,
   });
 
-  // 5. MX + Target A/AAAA resolution
+  // 5. MX + Target A/AAAA resolution (only required when inbound hosting is enabled)
   const mxExpected = `10 ${infra.heloDomain}`;
   const mxTargets = mxRes.records.map((r) => `${r.priority} ${r.exchange}`);
   const matchedMx = mxRes.records.find((r) => r.exchange === infra.heloDomain) ?? mxRes.records[0];
@@ -1374,18 +1462,20 @@ export async function runFullDomainDiagnostics(
   let mxErrorCode: DnsErrorCode = 'OK';
   let mxRemediation = '';
 
-  if (mxRes.error) {
-    mxStatus = input.hostingEnabled ? 'fail' : 'warn';
+  if (!input.hostingEnabled) {
+    mxStatus = mxRes.records.some((r) => r.exchange === infra.heloDomain) ? 'pass' : 'unchecked';
+    mxErrorCode = mxRes.records.length > 0 ? 'OK' : 'NODATA';
+    mxRemediation = '';
+  } else if (mxRes.error) {
+    mxStatus = 'fail';
     mxErrorCode = mxRes.errorCode ?? 'SERVFAIL';
     mxRemediation = `DNS error resolving MX for ${domain}: ${mxRes.error}`;
   } else if (mxRes.records.length === 0) {
-    mxStatus = input.hostingEnabled ? 'fail' : 'warn';
+    mxStatus = 'fail';
     mxErrorCode = mxRes.errorCode ?? 'NODATA';
-    mxRemediation = input.hostingEnabled
-      ? `Inbound hosting is enabled, but no MX records were found for ${domain}. Publish MX "${mxExpected}".`
-      : `No MX record found for ${domain}. Required only if you enable inbound mailbox hosting.`;
+    mxRemediation = `Inbound hosting is enabled, but no MX records were found for ${domain}. Publish MX "${mxExpected}".`;
   } else if (!mxRes.records.some((r) => r.exchange === infra.heloDomain)) {
-    mxStatus = input.hostingEnabled ? 'fail' : 'warn';
+    mxStatus = 'fail';
     mxErrorCode = 'MISMATCH';
     mxRemediation = `MX points to ${mxTargets.join(', ')} instead of ${infra.heloDomain}. Update MX to "${mxExpected}" to route inbound mail to FastConnect.`;
   } else if (mxTargetA.records.length === 0 && mxTargetAAAA.records.length === 0) {
@@ -1405,7 +1495,14 @@ export async function runFullDomainDiagnostics(
     detected: mxTargets,
     status: mxStatus,
     required: input.hostingEnabled,
-    purpose: 'Inbound mail delivery routing (MX)',
+    requirementTier: input.hostingEnabled ? 'mandatory' : 'optional',
+    configuredFor: input.hostingEnabled ? 'inbound' : 'infrastructure',
+    managedBy: 'customer',
+    existingRecordDetected: mxRes.records.length > 0,
+    purpose: 'MX — Inbound mailbox routing',
+    whyNeeded: input.hostingEnabled
+      ? 'Routes incoming email for your hosted mailboxes to FastConnect mail servers.'
+      : 'Not required for outbound sending; external MX records on your domain are unaffected.',
     priority: 10,
     propagationStatus: mxRes.records.length > 0 ? 'propagated' : mxRes.error ? 'error' : 'not_found',
     resolver: 'system',
@@ -1417,7 +1514,7 @@ export async function runFullDomainDiagnostics(
     checkedAt,
   });
 
-  // 6. Sending Host A & Forward-Confirmed Reverse DNS (FCrDNS / PTR)
+  // 6. Sending Host A & Forward-Confirmed Reverse DNS (FCrDNS / PTR) -> platform/infrastructure diagnostics
   const ptrTargetIp = infra.publicIp || heloARes.records[0];
   const ptrRes = ptrTargetIp ? await adapter.reverse(ptrTargetIp, opts) : { records: [], error: null };
   const ptrMatched = ptrRes.records.some((h) => h === infra.heloDomain);
@@ -1439,17 +1536,21 @@ export async function runFullDomainDiagnostics(
     category: 'a',
     type: 'A',
     host: infra.heloDomain,
-    expected: infra.publicIp ?? 'Valid IPv4 address for mail host',
+    expected: infra.publicIp ?? heloARes.records[0] ?? 'Valid IPv4 address for mail host',
     detected: heloARes.records,
     status: heloARes.records.length > 0 && (!infra.publicIp || heloARes.records.includes(infra.publicIp)) ? 'pass' : 'fail',
-    required: true,
-    purpose: 'Mail server forward DNS (A record)',
+    required: false,
+    requirementTier: 'infrastructure',
+    configuredFor: 'infrastructure',
+    managedBy: 'platform',
+    purpose: 'Sending MTA forward DNS (A record — managed by FastConnect)',
+    whyNeeded: 'Platform mail server hostname IP resolution verified by infrastructure operators.',
     propagationStatus: heloARes.records.length > 0 ? 'propagated' : 'not_found',
     resolver: 'system',
     error: heloARes.error,
     errorCode: heloARes.records.length > 0 ? 'OK' : (heloARes.errorCode ?? 'NXDOMAIN'),
     ttl: heloARes.ttl ?? null,
-    remediation: heloARes.records.length > 0 ? '' : `Publish an A record for ${infra.heloDomain} pointing to your MTA public IP.`,
+    remediation: heloARes.records.length > 0 ? '' : `Platform host ${infra.heloDomain} requires an A record pointing to the MTA IP.`,
     checkedAt,
   });
 
@@ -1458,16 +1559,19 @@ export async function runFullDomainDiagnostics(
     category: 'a',
     type: 'A',
     host: domain,
-    expected: 'IPv4 A record (optional for mail-only subdomains)',
+    expected: 'IPv4 A record (optional)',
     detected: aRes.records,
-    status: aRes.records.length > 0 ? 'pass' : 'warn',
+    status: aRes.records.length > 0 ? 'pass' : 'unchecked',
     required: false,
-    purpose: 'Domain root IPv4 record (optional)',
+    requirementTier: 'infrastructure',
+    configuredFor: 'infrastructure',
+    managedBy: 'customer',
+    purpose: 'Domain root IPv4 record (informational)',
     propagationStatus: aRes.records.length > 0 ? 'propagated' : 'not_found',
     resolver: 'system',
     error: aRes.error,
     ttl: aRes.ttl ?? null,
-    remediation: aRes.records.length > 0 ? '' : `No A record found on ${domain} (optional unless hosting web/root services).`,
+    remediation: '',
     checkedAt,
   });
 
@@ -1478,9 +1582,12 @@ export async function runFullDomainDiagnostics(
     host: domain,
     expected: 'IPv6 AAAA record (optional)',
     detected: aaaaRes.records,
-    status: 'pass',
+    status: aaaaRes.records.length > 0 ? 'pass' : 'unchecked',
     required: false,
-    purpose: 'Domain IPv6 record (optional)',
+    requirementTier: 'infrastructure',
+    configuredFor: 'infrastructure',
+    managedBy: 'customer',
+    purpose: 'Domain IPv6 record (informational)',
     propagationStatus: aaaaRes.records.length > 0 ? 'propagated' : 'not_found',
     resolver: 'system',
     error: aaaaRes.error,
@@ -1498,7 +1605,11 @@ export async function runFullDomainDiagnostics(
     detected: ptrRes.records,
     status: ptrStatus,
     required: false,
-    purpose: 'Forward-confirmed reverse DNS (FCrDNS / PTR)',
+    requirementTier: 'infrastructure',
+    configuredFor: 'infrastructure',
+    managedBy: 'platform',
+    purpose: 'Forward-confirmed reverse DNS (PTR — managed by IP/cloud provider)',
+    whyNeeded: 'Reverse DNS maps the sending IP back to the MTA hostname and is managed on the server/Elastic IP rather than your domain registrar DNS.',
     propagationStatus: ptrRes.records.length > 0 ? 'propagated' : ptrRes.error ? 'error' : 'not_found',
     resolver: 'system',
     error: ptrRes.error,
@@ -1506,8 +1617,8 @@ export async function runFullDomainDiagnostics(
     remediation: ptrMatched && fcrdnsValid
       ? ''
       : !ptrMatched
-        ? `Reverse DNS (PTR) is controlled by your cloud/IP provider (e.g., AWS EC2 Elastic IP), not your domain registrar DNS zone. Configure PTR for ${ptrTargetIp ?? 'your sending IP'} to resolve to ${infra.heloDomain}.`
-        : `PTR resolves to ${infra.heloDomain}, but forward A lookup for ${infra.heloDomain} does not match ${ptrTargetIp} (FCrDNS mismatch).`,
+        ? `Reverse DNS (PTR) is managed at the IP/cloud provider level (e.g. AWS EC2 Elastic IP), not your domain registrar DNS zone. Configured IP ${ptrTargetIp ?? 'unknown'} does not yet resolve to ${infra.heloDomain}.`
+        : `PTR resolves to ${infra.heloDomain}, but forward A lookup does not match ${ptrTargetIp}.`,
     checkedAt,
   });
 
@@ -1525,7 +1636,11 @@ export async function runFullDomainDiagnostics(
       detected: rpMx.records.map((r) => `${r.priority} ${r.exchange}`),
       status: rpOk ? 'pass' : 'fail',
       required: true,
+      requirementTier: 'mandatory',
+      configuredFor: 'outbound',
+      managedBy: 'customer',
       purpose: 'Custom Return-Path bounce reception',
+      whyNeeded: 'Routes delivery bounces to FastConnect on your custom MAIL FROM subdomain.',
       priority: 10,
       propagationStatus: rpMx.records.length > 0 ? 'propagated' : 'not_found',
       resolver: 'system',
@@ -1552,7 +1667,11 @@ export async function runFullDomainDiagnostics(
       detected: cnameRes.records,
       status: cnameOk ? 'pass' : 'fail',
       required: false,
+      requirementTier: 'optional',
+      configuredFor: 'optional_security',
+      managedBy: 'customer',
       purpose: 'Custom open/click tracking CNAME',
+      whyNeeded: 'Enables branded tracking links for opens and clicks; keep Cloudflare proxy set to DNS-only.',
       propagationStatus: cnameRes.records.length > 0 ? 'propagated' : 'not_found',
       resolver: 'system',
       error: cnameRes.error,
@@ -1588,7 +1707,10 @@ export async function runFullDomainDiagnostics(
       ],
       status: mtaStsStatus,
       required: false,
-      purpose: 'MTA-STS strict transport policy',
+      requirementTier: 'optional',
+      configuredFor: 'optional_security',
+      managedBy: 'customer',
+      purpose: 'MTA-STS strict transport policy (optional)',
       propagationStatus: hasStsTxt ? 'propagated' : 'not_found',
       resolver: 'system + https',
       error: mtaStsTxtRes.error ?? policyFetch.error,
@@ -1613,7 +1735,10 @@ export async function runFullDomainDiagnostics(
       detected: tlsRptTxtRes.records,
       status: tlsRptStatus,
       required: false,
-      purpose: 'SMTP TLS Reporting (TLSRPT)',
+      requirementTier: 'optional',
+      configuredFor: 'optional_security',
+      managedBy: 'customer',
+      purpose: 'SMTP TLS Reporting (optional)',
       propagationStatus: tlsRptTxtRes.records.length > 0 ? 'propagated' : 'not_found',
       resolver: 'system',
       error: tlsRptTxtRes.error,
@@ -1640,6 +1765,9 @@ export async function runFullDomainDiagnostics(
       detected: bimiTxtRes.records,
       status: hasBimiTxt && dmarcEnforcedForBimi ? 'pass' : 'warn',
       required: false,
+      requirementTier: 'optional',
+      configuredFor: 'optional_security',
+      managedBy: 'customer',
       purpose: 'BIMI brand indicator (optional)',
       propagationStatus: bimiTxtRes.records.length > 0 ? 'propagated' : 'not_found',
       resolver: 'system',
@@ -1669,7 +1797,7 @@ export async function runFullDomainDiagnostics(
     ...(tlsRptStatus ? { tlsRptStatus } : {}),
   });
 
-  // Overall health status (preserving p=none monitoring as valid when SPF & DKIM pass)
+  // Overall health status (PTR & DMARC p=none never falsely downgrade verified customer auth)
   let healthStatus: DomainHealthStatus;
   if (input.isSuspended) {
     healthStatus = 'suspended';
@@ -1680,13 +1808,12 @@ export async function runFullDomainDiagnostics(
   } else if (
     (input.sendingEnabled && (spfEval.status === 'fail' || activeDkimStatus === 'fail')) ||
     (input.hostingEnabled && mxStatus === 'fail') ||
-    dmarcEval.status === 'fail'
+    (input.sendingEnabled && dmarcEval.status === 'fail')
   ) {
     healthStatus = 'dns_misconfigured';
   } else if (
     (input.sendingEnabled && (spfEval.status !== 'pass' || activeDkimStatus !== 'pass')) ||
     (input.hostingEnabled && mxStatus !== 'pass') ||
-    ptrStatus === 'fail' ||
     (!ownershipMatched && Boolean(input.ownershipVerifiedAt))
   ) {
     healthStatus = 'auth_incomplete';
@@ -1694,7 +1821,7 @@ export async function runFullDomainDiagnostics(
     healthStatus = 'verified';
   }
 
-  // Actionable notifications
+  // Concise, non-duplicative actionable notifications
   const notifications: DomainNotification[] = [];
   if (input.isSuspended) {
     notifications.push({
@@ -1702,7 +1829,7 @@ export async function runFullDomainDiagnostics(
       severity: 'error',
       code: 'DOMAIN_SUSPENDED',
       title: 'Domain is suspended',
-      message: 'Platform administrators have suspended sending and inbound hosting for this domain.',
+      message: 'Sending and inbound hosting are suspended for this domain.',
       recommendedAction: 'Contact platform operations in Admin Console to review and clear suspension.',
       targetTab: 'overview',
     });
@@ -1712,104 +1839,104 @@ export async function runFullDomainDiagnostics(
       id: 'notif-ownership',
       severity: 'warning',
       code: ownershipExpired ? 'OWNERSHIP_TOKEN_EXPIRED' : 'OWNERSHIP_PENDING',
-      title: ownershipExpired ? 'Ownership verification token expired' : 'Domain ownership verification pending',
+      title: ownershipExpired ? 'Verification token expired' : 'Domain ownership verification required',
       message: ownershipExpired
-        ? 'Your verification token has expired before ownership was verified.'
-        : `TXT record ${verifyHost} has not been verified in live DNS yet.`,
+        ? 'Your verification token expired before DNS verification completed.'
+        : `Publish TXT ${verifyHost} to prove domain ownership.`,
       recommendedAction: ownershipExpired
-        ? 'Regenerate a new verification token and publish it in DNS.'
+        ? 'Generate a fresh verification token and publish it in DNS.'
         : `Add TXT ${verifyHost} = "${input.verificationToken}" and click Verify Ownership.`,
       targetTab: 'dns',
     });
   }
-  if (spfEval.duplicateFound) {
-    notifications.push({
-      id: 'notif-spf-dup',
-      severity: 'error',
-      code: 'SPF_DUPLICATE',
-      title: 'Multiple SPF records detected',
-      message: `${spfEval.records.length} v=spf1 records exist on ${spfTargetHost}, causing RFC 7208 PermError.`,
-      recommendedAction: 'Merge all mechanisms into a single v=spf1 TXT record.',
-      targetTab: 'dns',
-    });
-  } else if (spfEval.status === 'fail') {
-    notifications.push({
-      id: 'notif-spf-fail',
-      severity: 'error',
-      code: 'SPF_INVALID_OR_MISSING',
-      title: spfEval.records.length === 0 ? 'SPF record is missing' : 'SPF record does not authorize FastConnect',
-      message: spfEval.remediation,
-      recommendedAction: `Update ${spfTargetHost} TXT to include ${expectedSpfToken}.`,
-      targetTab: 'dns',
-    });
-  }
-  if (activeDkimStatus === 'fail') {
-    notifications.push({
-      id: 'notif-dkim-mismatch',
-      severity: 'error',
-      code: 'DKIM_DNS_MISMATCH',
-      title: 'Published DKIM record missing or does not match active selector',
-      message: `Selector "${activeSel}" is not matched at ${activeSel}._domainkey.${domain}.`,
-      recommendedAction: `Publish the exact public key TXT at ${activeSel}._domainkey.${domain}.`,
-      targetTab: 'dns',
-    });
-  }
-  if (
-    input.mtaLoadedSelectors &&
-    input.sendingEnabled &&
-    !input.mtaLoadedSelectors.includes(activeSel)
-  ) {
-    notifications.push({
-      id: 'notif-mta-desync',
-      severity: 'warning',
-      code: 'MTA_SELECTOR_DESYNC',
-      title: 'Rust MTA does not have the active DKIM selector loaded',
-      message: `Expected active selector "${activeSel}" in Rust mail-engine, currently loaded: ${input.mtaLoadedSelectors.join(', ') || 'none'}.`,
-      recommendedAction: 'Trigger DKIM selector sync or rotate DKIM key to reload the MTA keyring.',
-      targetTab: 'deliverability',
-    });
-  }
-  if (dmarcEval.records.length === 0) {
-    notifications.push({
-      id: 'notif-dmarc-missing',
-      severity: 'warning',
-      code: 'DMARC_MISSING',
-      title: 'DMARC record is missing',
-      message: `No DMARC policy published at _dmarc.${domain}. Mailbox providers increasingly require DMARC.`,
-      recommendedAction: `Publish _dmarc.${domain} starting with p=none and rua reporting.`,
-      targetTab: 'dns',
-    });
-  } else if (dmarcEval.status === 'warn') {
-    notifications.push({
-      id: 'notif-dmarc-warn',
-      severity: 'warning',
-      code: 'DMARC_ADVISORY',
-      title: `DMARC policy notice (p=${dmarcEval.policy ?? 'unknown'})`,
-      message: dmarcEval.remediation,
-      recommendedAction: 'Review SPF & DKIM alignment before advancing DMARC enforcement.',
-      targetTab: 'dns',
-    });
+  if (input.sendingEnabled) {
+    if (spfEval.duplicateFound) {
+      notifications.push({
+        id: 'notif-spf-dup',
+        severity: 'error',
+        code: 'SPF_DUPLICATE',
+        title: 'Multiple SPF records detected',
+        message: `${spfEval.records.length} v=spf1 records exist on ${spfTargetHost}; RFC 7208 permits only one.`,
+        recommendedAction: 'Merge all mechanisms into a single v=spf1 TXT record.',
+        targetTab: 'dns',
+      });
+    } else if (spfEval.status === 'fail') {
+      notifications.push({
+        id: 'notif-spf-fail',
+        severity: 'error',
+        code: 'SPF_INVALID_OR_MISSING',
+        title: spfEval.records.length === 0 ? 'SPF record not found' : 'SPF needs FastConnect authorization',
+        message: spfEval.remediation,
+        recommendedAction: spfEval.mergeSuggestion
+          ? `Update ${spfTargetHost} TXT to "${spfEval.mergeSuggestion}".`
+          : `Publish ${spfTargetHost} TXT including ${expectedSpfToken}.`,
+        targetTab: 'dns',
+      });
+    }
+    if (activeDkimStatus === 'fail') {
+      notifications.push({
+        id: 'notif-dkim-mismatch',
+        severity: 'error',
+        code: 'DKIM_DNS_MISMATCH',
+        title: 'DKIM record needs attention',
+        message: `Active selector "${activeSel}" is missing or does not match DNS at ${activeSel}._domainkey.${domain}.`,
+        recommendedAction: `Publish the active DKIM TXT value at ${activeSel}._domainkey.${domain} and verify again.`,
+        targetTab: 'dns',
+      });
+    }
+    if (input.mtaLoadedSelectors && !input.mtaLoadedSelectors.includes(activeSel)) {
+      notifications.push({
+        id: 'notif-mta-desync',
+        severity: 'warning',
+        code: 'MTA_SELECTOR_DESYNC',
+        title: 'Mail engine DKIM reload needed',
+        message: `Selector "${activeSel}" is not yet loaded in the Rust MTA keyring.`,
+        recommendedAction: 'Open Authentication or reload MTA keys.',
+        targetTab: 'diagnostics',
+      });
+    }
+    if (dmarcEval.records.length === 0) {
+      notifications.push({
+        id: 'notif-dmarc-missing',
+        severity: 'info',
+        code: 'DMARC_MISSING',
+        title: 'DMARC policy recommended',
+        message: `Adding a monitoring DMARC record at _dmarc.${domain} helps protect brand reputation.`,
+        recommendedAction: `Add TXT _dmarc.${domain} starting with v=DMARC1; p=none; rua=mailto:dmarc@${domain}.`,
+        targetTab: 'dns',
+      });
+    } else if (dmarcEval.status === 'fail') {
+      notifications.push({
+        id: 'notif-dmarc-fail',
+        severity: 'error',
+        code: 'DMARC_INVALID',
+        title: 'DMARC record syntax issue',
+        message: dmarcEval.remediation,
+        recommendedAction: `Fix the existing _dmarc.${domain} TXT record without creating a duplicate.`,
+        targetTab: 'authentication',
+      });
+    }
   }
   if (input.hostingEnabled && mxStatus === 'fail') {
     notifications.push({
       id: 'notif-mx-fail',
       severity: 'error',
       code: 'MX_MISCONFIGURED',
-      title: 'Inbound MX record points to an unexpected destination',
+      title: 'Inbound MX record required',
       message: mxRemediation,
-      recommendedAction: `Set MX on ${domain} to "${mxExpected}".`,
+      recommendedAction: `Point MX for ${domain} to "${mxExpected}".`,
       targetTab: 'hosting',
     });
   }
   if (ptrStatus === 'fail') {
     notifications.push({
       id: 'notif-ptr-fail',
-      severity: 'warning',
+      severity: 'info',
       code: 'PTR_MISMATCH',
-      title: 'Reverse DNS (PTR) mismatch',
-      message: `Sending IP ${ptrTargetIp} resolves to "${ptrRes.records.join(', ') || 'none'}" instead of "${infra.heloDomain}".`,
-      recommendedAction: `Update Elastic IP / server reverse DNS with your cloud provider to ${infra.heloDomain}.`,
-      targetTab: 'deliverability',
+      title: 'Platform reverse DNS (PTR) check',
+      message: `Sending IP ${ptrTargetIp} reverse-DNS resolves to "${ptrRes.records.join(', ') || 'none'}" instead of "${infra.heloDomain}". Managed at IP provider level.`,
+      recommendedAction: `Configure reverse DNS for ${ptrTargetIp} in your server/cloud provider panel.`,
+      targetTab: 'diagnostics',
     });
   }
 

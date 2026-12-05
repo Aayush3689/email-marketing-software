@@ -1,851 +1,873 @@
+import { AppDialog, Badge, Button, Card, EmptyState, Input } from '@mail/ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AppSwitch, AppTabs, Badge, Button, Card, EmptyState, Input, Skeleton } from '@mail/ui';
 import {
-  AlertCircle,
+  Activity,
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
+  ChevronRight,
   Globe,
-  Info,
-  Mail,
+  History,
+  Inbox,
+  KeyRound,
   Plus,
   RefreshCw,
   Search,
-  Server,
-  ShieldAlert,
+  Send,
   ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { AddDomainWizard } from '../components/domains/AddDomainWizard.js';
-import { DomainActionsMenu } from '../components/domains/DomainActionsMenu.js';
 import {
   DomainDeliverabilityTab,
   DomainSendingConfigTab,
 } from '../components/domains/DomainDeliverabilitySendingTab.js';
 import { DomainDiagnosticsTab } from '../components/domains/DomainDiagnosticsTab.js';
-import { DomainDnsRecordsTab } from '../components/domains/DomainDnsRecordsTab.js';
+import {
+  DomainAuthenticationTab,
+  DomainDnsRecordsTab,
+} from '../components/domains/DomainDnsRecordsTab.js';
 import {
   DomainHistoryTab,
   DomainHostingTab,
   DomainSecurityTab,
 } from '../components/domains/DomainHostingSecurityHistoryTabs.js';
 import {
-  CompactDnsDot,
   DnsStateBadge,
   DomainHealthBadge,
   formatShortTimestamp,
+  getConciseIssueSummary,
+  getDomainUsageLabel,
 } from '../components/domains/DomainStatusBadge.js';
-import { ApiError, type DomainItem, type DomainUpdatePatch, api } from '../lib/api.js';
+import { api, type DomainItem, type DomainUpdatePatch } from '../lib/api.js';
+
+type WorkspaceTab =
+  | 'overview'
+  | 'dns'
+  | 'authentication'
+  | 'diagnostics'
+  | 'sending'
+  | 'hosting'
+  | 'history';
+
+const WORKSPACE_TABS: Array<{ id: WorkspaceTab; label: string; icon: typeof Globe }> = [
+  { id: 'overview', label: 'Overview', icon: Globe },
+  { id: 'dns', label: 'DNS Setup', icon: ShieldCheck },
+  { id: 'authentication', label: 'Authentication', icon: KeyRound },
+  { id: 'diagnostics', label: 'Advanced Diagnostics', icon: Activity },
+  { id: 'sending', label: 'Sending', icon: Send },
+  { id: 'hosting', label: 'Inbound Hosting', icon: Inbox },
+  { id: 'history', label: 'History', icon: History },
+];
+
+type NotificationTargetTab =
+  | 'overview'
+  | 'dns'
+  | 'deliverability'
+  | 'sending'
+  | 'hosting'
+  | 'security'
+  | 'diagnostics'
+  | 'authentication'
+  | 'history'
+  | undefined;
+
+function mapNotificationTab(target: NotificationTargetTab): WorkspaceTab {
+  switch (target) {
+    case 'dns':
+      return 'dns';
+    case 'authentication':
+      return 'authentication';
+    case 'diagnostics':
+    case 'security':
+      return 'diagnostics';
+    case 'sending':
+      return 'sending';
+    case 'hosting':
+      return 'hosting';
+    case 'history':
+      return 'history';
+    case 'deliverability':
+    case 'overview':
+    default:
+      return 'overview';
+  }
+}
 
 export function DomainsView() {
   const qc = useQueryClient();
+  const navigate = useNavigate();
 
+  const [selectedDomainId, setSelectedDomainId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [search, setSearch] = useState('');
-  const [verifiedFilter, setVerifiedFilter] = useState<'all' | 'verified' | 'pending'>('all');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'sending' | 'hosting'>('all');
   const [healthFilter, setHealthFilter] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<'recent' | 'name' | 'health'>('recent');
-
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<string>('overview');
   const [wizardOpen, setWizardOpen] = useState(false);
 
   const [verifyingRecordId, setVerifyingRecordId] = useState<string | null>(null);
-  const [activeJob, setActiveJob] = useState<{ domainId: string; jobId: string; status: string } | null>(null);
-  const [deleteDeps, setDeleteDeps] = useState<{
-    mailboxCount?: number;
-    activeCampaignCount?: number;
-    recentMessagesCount?: number;
-    smtpCredentials?: number;
-  } | null>(null);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [confirmDomainName, setConfirmDomainName] = useState('');
+  const [confirmCleanup, setConfirmCleanup] = useState(false);
 
   const listQuery = useQuery({
-    queryKey: ['domains', { search, verifiedFilter, roleFilter, healthFilter, sortBy }],
+    queryKey: ['domains', search.trim(), healthFilter],
     queryFn: () =>
       api.listDomains({
-        search: search.trim() || undefined,
-        verified: verifiedFilter === 'all' ? undefined : verifiedFilter,
-        role: roleFilter === 'all' ? undefined : roleFilter,
-        health: healthFilter === 'all' ? undefined : healthFilter,
-        sort: sortBy,
+        ...(search.trim() ? { search: search.trim() } : {}),
+        ...(healthFilter !== 'all' ? { health: healthFilter } : {}),
+        sort: 'domainName',
       }),
   });
 
-  const domains = listQuery.data?.domains ?? [];
-  const summary = {
-    total: listQuery.data?.summary?.total ?? domains.length,
-    verified: listQuery.data?.summary?.verified ?? domains.filter((d) => Boolean(d.ownershipVerifiedAt)).length,
-    authHealthy:
-      listQuery.data?.summary?.authHealthy ?? domains.filter((d) => d.healthStatus === 'verified').length,
-    authIncomplete:
-      listQuery.data?.summary?.authIncomplete ?? domains.filter((d) => d.healthStatus === 'auth_incomplete').length,
-    dnsIssues:
-      listQuery.data?.summary?.dnsIssues ??
-      domains.filter((d) => d.healthStatus === 'dns_misconfigured' || d.healthStatus === 'auth_incomplete').length,
-    sendingEnabled:
-      listQuery.data?.summary?.sendingEnabled ?? domains.filter((d) => d.sendingEnabled && !d.isSuspended).length,
-  };
-
-  useEffect(() => {
-    if (domains.length === 0) {
-      if (selectedId) setSelectedId(null);
-      setMobileDetailOpen(false);
-      return;
-    }
-    if (!selectedId || !domains.some((d) => d.id === selectedId)) {
-      setSelectedId(domains[0]!.id);
-    }
-  }, [domains, selectedId]);
-
   const detailQuery = useQuery({
-    queryKey: ['domain', selectedId],
-    queryFn: () => api.getDomain(selectedId!),
-    enabled: Boolean(selectedId),
+    queryKey: ['domain', selectedDomainId],
+    queryFn: () => api.getDomain(selectedDomainId!),
+    enabled: Boolean(selectedDomainId),
   });
 
-  useEffect(() => {
-    if (!activeJob) return;
-    if (activeJob.status === 'completed' || activeJob.status === 'failed' || activeJob.status === 'cancelled') return;
+  const domains = useMemo(() => listQuery.data?.domains ?? [], [listQuery.data]);
+  const summary = listQuery.data?.summary;
+  const detail = detailQuery.data;
 
-    const timer = setInterval(async () => {
-      try {
-        const res = await api.getDomainDiagnosticJob(activeJob.domainId, activeJob.jobId);
-        const nextStatus = res.job.status;
-        if (nextStatus === 'completed') {
-          setActiveJob(null);
-          toast.success('Background DNS diagnostic completed');
-          await qc.invalidateQueries({ queryKey: ['domains'] });
-          await qc.invalidateQueries({ queryKey: ['domain', activeJob.domainId] });
-        } else if (nextStatus === 'failed' || nextStatus === 'cancelled') {
-          setActiveJob(null);
-          toast.error(res.job.errorMessage ?? `Background DNS check ${nextStatus}`);
-        } else {
-          setActiveJob((prev) => (prev ? { ...prev, status: nextStatus } : null));
-        }
-      } catch {
-        setActiveJob(null);
-      }
-    }, 1500);
+  function invalidateDomainQueries(domainId?: string | null) {
+    void qc.invalidateQueries({ queryKey: ['domains'] });
+    if (domainId) {
+      void qc.invalidateQueries({ queryKey: ['domain', domainId] });
+    }
+  }
 
-    return () => clearInterval(timer);
-  }, [activeJob, qc]);
+  function navigateToSenderIdentities() {
+    try {
+      sessionStorage.setItem('fastconnect_marketing_initial_tab', 'sender-identities');
+    } catch {
+      // ignore storage errors
+    }
+    navigate('/campaigns');
+  }
 
-  const verifyMutation = useMutation({
-    mutationFn: (id: string) => api.verifyDomain(id, true),
-    onSuccess: async (data, id) => {
-      if (data.verified) {
-        toast.success(data.message ?? 'Domain ownership verified via live DNS');
+  const verifyAllMutation = useMutation({
+    mutationFn: (domainId: string) => api.verifyDomain(domainId, true),
+    onSuccess: (res, domainId) => {
+      invalidateDomainQueries(domainId);
+      if (res.verified) {
+        toast.success(res.message ?? `${res.domain.domainName} DNS verification passed.`);
       } else {
-        toast.warning(data.message ?? 'Verification TXT record did not match live DNS yet');
+        toast.info(res.message ?? 'DNS check finished. Review highlighted records.');
       }
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['domains'] }),
-        qc.invalidateQueries({ queryKey: ['domain', id] }),
-      ]);
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Verification check failed'),
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Unable to verify domain DNS');
+    },
   });
 
   const verifyRecordMutation = useMutation({
-    mutationFn: ({ id, recordId }: { id: string; recordId: string }) => {
+    mutationFn: ({ domainId, recordId }: { domainId: string; recordId: string }) =>
+      api.verifyDomainRecord(domainId, recordId, true),
+    onMutate: ({ recordId }) => {
       setVerifyingRecordId(recordId);
-      return api.verifyDomainRecord(id, recordId, true);
     },
-    onSuccess: async (data, vars) => {
-      if (data.record.status === 'pass') {
-        toast.success(`${data.record.type} ${data.record.host} verified`);
-      } else {
-        toast.warning(data.record.remediation || `${data.record.type} ${data.record.host} is ${data.record.status}`);
-      }
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['domains'] }),
-        qc.invalidateQueries({ queryKey: ['domain', vars.id] }),
-      ]);
+    onSuccess: (_res, { domainId }) => {
+      invalidateDomainQueries(domainId);
+      toast.success('Record checked against live DNS.');
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Record check failed'),
-    onSettled: () => setVerifyingRecordId(null),
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Record check failed');
+    },
+    onSettled: () => {
+      setVerifyingRecordId(null);
+    },
   });
 
-  const diagSyncMutation = useMutation({
-    mutationFn: (id: string) => api.runDomainDiagnostics(id, false, { checkType: 'reverify', bypassCache: true }),
-    onSuccess: async (_data, id) => {
-      toast.success('Full DNS diagnostics updated');
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['domains'] }),
-        qc.invalidateQueries({ queryKey: ['domain', id] }),
-      ]);
+  const auditMutation = useMutation({
+    mutationFn: (domainId: string) =>
+      api.runDomainDiagnostics(domainId, false, { checkType: 'diagnostics', bypassCache: true }),
+    onSuccess: (_res, domainId) => {
+      invalidateDomainQueries(domainId);
+      toast.success('Live DNS audit completed.');
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'DNS diagnostics failed'),
-  });
-
-  const diagAsyncMutation = useMutation({
-    mutationFn: (id: string) => api.runDomainDiagnostics(id, true, { checkType: 'diagnostics' }),
-    onSuccess: (data, id) => {
-      if (data.job) {
-        setActiveJob({ domainId: id, jobId: data.job.id, status: data.job.status });
-        toast.info(data.deduplicated ? 'DNS check is already running' : 'Queued background DNS check');
-      }
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Diagnostics run failed');
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to enqueue background check'),
-  });
-
-  const regenTokenMutation = useMutation({
-    mutationFn: (id: string) => api.regenerateDomainToken(id),
-    onSuccess: async (_data, id) => {
-      toast.success('Generated new ownership verification token');
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['domains'] }),
-        qc.invalidateQueries({ queryKey: ['domain', id] }),
-      ]);
-    },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to regenerate token'),
   });
 
   const rotateDkimMutation = useMutation({
     mutationFn: ({
-      id,
+      domainId,
       selector,
       algorithm,
     }: {
-      id: string;
+      domainId: string;
       selector?: string | undefined;
       algorithm?: 'rsa2048' | 'ed25519' | undefined;
-    }) => api.rotateDomainDkim(id, { selector, algorithm }),
-    onSuccess: async (data, vars) => {
-      toast.success(
-        `DKIM key rotated to selector "${data.key.selector}"${data.mtaSynced ? ' and synced to Rust MTA' : ''}`
-      );
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['domains'] }),
-        qc.invalidateQueries({ queryKey: ['domain', vars.id] }),
-      ]);
+    }) =>
+      api.rotateDomainDkim(domainId, {
+        ...(selector ? { selector } : {}),
+        ...(algorithm ? { algorithm } : {}),
+      }),
+    onSuccess: (_res, { domainId }) => {
+      invalidateDomainQueries(domainId);
+      toast.success('DKIM key generated and synced with mail engine. Publish the new TXT record before switching traffic.');
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'DKIM rotation failed'),
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to generate DKIM key');
+    },
   });
 
   const revokeDkimMutation = useMutation({
-    mutationFn: ({ id, keyId }: { id: string; keyId: string }) => api.revokeDomainDkim(id, keyId),
-    onSuccess: async (_data, vars) => {
-      toast.success('DKIM selector revoked');
-      await qc.invalidateQueries({ queryKey: ['domain', vars.id] });
+    mutationFn: ({ domainId, keyId }: { domainId: string; keyId: string }) =>
+      api.revokeDomainDkim(domainId, keyId),
+    onSuccess: (_res, { domainId }) => {
+      invalidateDomainQueries(domainId);
+      toast.success('DKIM key revoked.');
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to revoke DKIM key'),
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to revoke DKIM key');
+    },
   });
 
-  const updateMutation = useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: DomainUpdatePatch }) => api.updateDomain(id, patch),
-    onSuccess: async (_data, vars) => {
-      toast.success('Domain configuration saved');
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['domains'] }),
-        qc.invalidateQueries({ queryKey: ['domain', vars.id] }),
-      ]);
+  const updateSettingsMutation = useMutation({
+    mutationFn: ({ domainId, patch }: { domainId: string; patch: DomainUpdatePatch }) =>
+      api.updateDomain(domainId, patch),
+    onSuccess: (_res, { domainId }) => {
+      invalidateDomainQueries(domainId);
+      toast.success('Domain settings saved.');
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to update settings'),
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to save domain settings');
+    },
   });
 
   const deleteMutation = useMutation({
     mutationFn: ({
-      id,
-      confirmDomainName,
-      confirmCleanup,
+      domainId,
+      confirmDomainName: confirmName,
+      confirmCleanup: cleanup,
     }: {
-      id: string;
+      domainId: string;
       confirmDomainName: string;
       confirmCleanup: boolean;
-    }) => api.deleteDomain(id, { confirmDomainName, confirmCleanup }),
+    }) =>
+      api.deleteDomain(domainId, {
+        confirmDomainName: confirmName,
+        confirmCleanup: cleanup,
+      }),
+    onSuccess: () => {
+      setDeleteDialogOpen(false);
+      setConfirmDomainName('');
+      setConfirmCleanup(false);
+      setSelectedDomainId(null);
+      void qc.invalidateQueries({ queryKey: ['domains'] });
+      toast.success('Domain deleted.');
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Unable to delete domain');
+    },
   });
 
-  const handleDeleteDomain = async (
-    id: string,
-    confirmDomainName: string,
-    confirmCleanup: boolean
-  ): Promise<boolean> => {
-    try {
-      await deleteMutation.mutateAsync({ id, confirmDomainName, confirmCleanup });
-      setDeleteDeps(null);
-      setSelectedId(null);
-      setMobileDetailOpen(false);
-      toast.success(`Domain ${confirmDomainName} deleted`);
-      await qc.invalidateQueries({ queryKey: ['domains'] });
-      return true;
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'DOMAIN_HAS_DEPENDENCIES') {
-        const deps = (err.extra?.dependencies as typeof deleteDeps) ?? null;
-        setDeleteDeps(deps);
-        toast.warning('Domain has dependent resources. Review cleanup warning to proceed.');
-        return false;
-      }
-      toast.error(err instanceof Error ? err.message : 'Failed to delete domain');
-      return false;
-    }
-  };
+  function openDomain(domain: DomainItem, tab: WorkspaceTab = 'overview') {
+    setSelectedDomainId(domain.id);
+    setActiveTab(tab);
+  }
 
-  const detail = detailQuery.data;
-  const activeJobForSelected = activeJob && activeJob.domainId === selectedId ? activeJob.status : null;
+  // ---------------------------------------------------------------------------
+  // FULL-WIDTH DOMAIN WORKSPACE (Selected Domain View)
+  // ---------------------------------------------------------------------------
+  if (selectedDomainId) {
+    const activeDomain = detail?.domain ?? domains.find((d) => d.id === selectedDomainId) ?? null;
+    const topAlert =
+      detail?.notifications.find((n) => n.severity === 'error' || n.severity === 'warning') ?? null;
 
+    return (
+      <div className="mx-auto w-full max-w-6xl space-y-6">
+        {/* Top Breadcrumb + Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setSelectedDomainId(null)}
+            >
+              <ArrowLeft className="mr-1.5 h-4 w-4" />
+              All Domains
+            </Button>
+            {domains.length > 1 ? (
+              <select
+                aria-label="Switch domain"
+                value={selectedDomainId}
+                onChange={(e) => {
+                  setSelectedDomainId(e.target.value);
+                  setActiveTab('overview');
+                }}
+                className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-sm text-[var(--color-text)]"
+              >
+                {domains.map((dom) => (
+                  <option key={dom.id} value={dom.id}>
+                    {dom.domainName}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setWizardOpen(true)}>
+              <Plus className="mr-1.5 h-3.5 w-3.5" />
+              Add Domain
+            </Button>
+            {activeDomain ? (
+              <Button
+                size="sm"
+                onClick={() => verifyAllMutation.mutate(activeDomain.id)}
+                disabled={verifyAllMutation.isPending}
+              >
+                <RefreshCw
+                  className={`mr-1.5 h-3.5 w-3.5 ${verifyAllMutation.isPending ? 'animate-spin' : ''}`}
+                />
+                {verifyAllMutation.isPending ? 'Checking...' : 'Verify DNS'}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Workspace Header Card */}
+        {activeDomain ? (
+          <Card className="p-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h1 className="text-xl font-semibold tracking-tight text-[var(--color-text)]">
+                    {activeDomain.domainName}
+                  </h1>
+                  <DomainHealthBadge status={activeDomain.healthStatus} />
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--color-text-muted)]">
+                  <span>{getDomainUsageLabel(activeDomain)}</span>
+                  <span>
+                    Last checked: {formatShortTimestamp(activeDomain.lastDnsCheckedAt)}
+                  </span>
+                  <span>
+                    Created: {formatShortTimestamp(activeDomain.createdAt)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {activeDomain.ownershipVerifiedAt && activeDomain.sendingEnabled ? (
+                  <Button variant="secondary" size="sm" onClick={navigateToSenderIdentities}>
+                    Configure Sender Identities
+                    <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+                  </Button>
+                ) : null}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setConfirmDomainName('');
+                    setConfirmCleanup(false);
+                    setDeleteDialogOpen(true);
+                  }}
+                  className="text-red-600 hover:text-red-700 dark:text-red-400"
+                >
+                  <Trash2 className="mr-1 h-3.5 w-3.5" />
+                  Delete
+                </Button>
+              </div>
+            </div>
+
+            {/* 3 Clear Service Health Summaries */}
+            <div className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 p-3.5">
+                <div className="flex items-center justify-between text-xs font-medium text-[var(--color-text-muted)]">
+                  <span>Domain Ownership</span>
+                  {activeDomain.ownershipVerifiedAt ? (
+                    <Badge tone="success">Verified</Badge>
+                  ) : (
+                    <Badge tone="neutral">Pending</Badge>
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs text-[var(--color-text)]">
+                  {activeDomain.ownershipVerifiedAt
+                    ? `Verified ${formatShortTimestamp(activeDomain.ownershipVerifiedAt)}`
+                    : 'Publish the ownership TXT record in DNS Setup to verify control.'}
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 p-3.5">
+                <div className="flex items-center justify-between text-xs font-medium text-[var(--color-text-muted)]">
+                  <span>Outbound Sending</span>
+                  {!activeDomain.sendingEnabled ? (
+                    <Badge tone="neutral">Disabled</Badge>
+                  ) : activeDomain.spfStatus === 'pass' && activeDomain.dkimStatus === 'pass' ? (
+                    <Badge tone="success">Ready</Badge>
+                  ) : (
+                    <Badge tone="warning">Action required</Badge>
+                  )}
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {activeDomain.sendingEnabled ? (
+                    <>
+                      <DnsStateBadge state={activeDomain.spfStatus} prefix="SPF" />
+                      <DnsStateBadge state={activeDomain.dkimStatus} prefix="DKIM" />
+                      <DnsStateBadge state={activeDomain.dmarcStatus} prefix="DMARC" />
+                    </>
+                  ) : (
+                    <span className="text-xs text-[var(--color-text-muted)]">
+                      Outbound sending is disabled for this domain.
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 p-3.5">
+                <div className="flex items-center justify-between text-xs font-medium text-[var(--color-text-muted)]">
+                  <span>Inbound Hosting</span>
+                  {!activeDomain.hostingEnabled ? (
+                    <Badge tone="neutral">Not configured</Badge>
+                  ) : (
+                    <DnsStateBadge state={activeDomain.mxStatus} />
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs text-[var(--color-text-muted)]">
+                  {activeDomain.hostingEnabled
+                    ? `Inbound MX routing ${activeDomain.mxStatus === 'pass' ? 'active' : 'needs MX DNS record'}.`
+                    : 'Configured for outbound sending only — your existing inbox MX is untouched.'}
+                </p>
+              </div>
+            </div>
+          </Card>
+        ) : null}
+
+        {/* Single Consolidated Alert Banner */}
+        {activeDomain?.isSuspended ? (
+          <div className="flex items-start justify-between gap-4 rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-sm">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+              <div>
+                <div className="font-semibold text-[var(--color-text)]">Domain suspended</div>
+                <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
+                  {activeDomain.suspensionReason ?? 'Outbound sending for this domain is currently suspended.'}
+                </p>
+              </div>
+            </div>
+          </div>
+        ) : topAlert ? (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-4 rounded-lg border p-4 ${
+              topAlert.severity === 'error'
+                ? 'border-red-500/30 bg-red-500/5'
+                : 'border-amber-500/30 bg-amber-500/5'
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <AlertTriangle
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  topAlert.severity === 'error'
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-amber-600 dark:text-amber-400'
+                }`}
+              />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[var(--color-text)]">{topAlert.title}</div>
+                <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">{topAlert.message}</p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setActiveTab(mapNotificationTab(topAlert.targetTab))}
+            >
+              {topAlert.recommendedAction ? 'Fix in DNS Setup' : 'Review'}
+            </Button>
+          </div>
+        ) : null}
+
+        {/* Workspace Tab Navigation */}
+        <div className="border-b border-[var(--color-border)] overflow-x-auto">
+          <nav className="flex items-center gap-1" aria-label="Domain sections">
+            {WORKSPACE_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2.5 text-sm font-medium transition ${
+                    isActive
+                      ? 'border-[var(--color-accent)] text-[var(--color-text)]'
+                      : 'border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Workspace Body */}
+        {detailQuery.isLoading ? (
+          <Card className="p-8 text-center text-sm text-[var(--color-text-muted)]">
+            Loading domain configuration...
+          </Card>
+        ) : detailQuery.isError || !detail ? (
+          <Card className="p-8 text-center text-sm text-red-600 dark:text-red-400">
+            Unable to load domain details. Please click Verify DNS or return to All Domains.
+          </Card>
+        ) : (
+          <div className="space-y-6">
+            {activeTab === 'overview' && (
+              <div className="space-y-6">
+                <Card className="p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-base font-semibold text-[var(--color-text)]">
+                        Setup Checklist &amp; Summary
+                      </h3>
+                      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                        {getConciseIssueSummary(detail.domain)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button variant="secondary" size="sm" onClick={() => setActiveTab('dns')}>
+                        Open DNS Setup
+                      </Button>
+                      <Button size="sm" onClick={navigateToSenderIdentities}>
+                        Sender Identities
+                        <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
+
+                <DomainDeliverabilityTab detail={detail} />
+              </div>
+            )}
+
+            {activeTab === 'dns' && (
+              <DomainDnsRecordsTab
+                detail={detail}
+                onVerify={() => verifyAllMutation.mutate(detail.domain.id)}
+                onVerifyRecord={(recordId) =>
+                  verifyRecordMutation.mutate({ domainId: detail.domain.id, recordId })
+                }
+                verifying={verifyAllMutation.isPending}
+                verifyingRecordId={verifyingRecordId}
+              />
+            )}
+
+            {activeTab === 'authentication' && (
+              <DomainAuthenticationTab
+                detail={detail}
+                onRotateDkim={(selector, algorithm) =>
+                  rotateDkimMutation.mutate({
+                    domainId: detail.domain.id,
+                    ...(selector ? { selector } : {}),
+                    ...(algorithm ? { algorithm } : {}),
+                  })
+                }
+                rotatingDkim={rotateDkimMutation.isPending}
+                onRevokeDkim={(keyId) =>
+                  revokeDkimMutation.mutate({ domainId: detail.domain.id, keyId })
+                }
+                onUpdateSettings={(patch) =>
+                  updateSettingsMutation.mutate({ domainId: detail.domain.id, patch })
+                }
+                updatingSettings={updateSettingsMutation.isPending}
+              />
+            )}
+
+            {activeTab === 'diagnostics' && (
+              <div className="space-y-8">
+                <DomainDiagnosticsTab
+                  detail={detail}
+                  onAudit={() => auditMutation.mutate(detail.domain.id)}
+                  auditing={auditMutation.isPending}
+                />
+                <div className="border-t border-[var(--color-border)] pt-6">
+                  <DomainSecurityTab
+                    detail={detail}
+                    onUpdateSettings={(patch) =>
+                      updateSettingsMutation.mutate({ domainId: detail.domain.id, patch })
+                    }
+                    updating={updateSettingsMutation.isPending}
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'sending' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 px-4 py-3 text-xs">
+                  <div className="text-[var(--color-text-muted)]">
+                    Authorizing From email addresses is managed centrally in{' '}
+                    <span className="font-medium text-[var(--color-text)]">Sender Identities</span>.
+                  </div>
+                  <Button variant="secondary" size="sm" onClick={navigateToSenderIdentities}>
+                    Manage Sender Identities
+                    <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+                  </Button>
+                </div>
+                <DomainSendingConfigTab
+                  detail={detail}
+                  onUpdateSettings={(patch) =>
+                    updateSettingsMutation.mutate({ domainId: detail.domain.id, patch })
+                  }
+                  updating={updateSettingsMutation.isPending}
+                />
+              </div>
+            )}
+
+            {activeTab === 'hosting' && (
+              <DomainHostingTab
+                detail={detail}
+                onUpdateSettings={(patch) =>
+                  updateSettingsMutation.mutate({ domainId: detail.domain.id, patch })
+                }
+              />
+            )}
+
+            {activeTab === 'history' && <DomainHistoryTab detail={detail} />}
+          </div>
+        )}
+
+        {/* Delete Confirmation Dialog */}
+        {activeDomain ? (
+          <AppDialog
+            open={deleteDialogOpen}
+            onOpenChange={setDeleteDialogOpen}
+            title={`Delete ${activeDomain.domainName}`}
+            maxWidthClass="max-w-md"
+          >
+            <div className="space-y-4 text-sm">
+              <p className="text-xs text-[var(--color-text-muted)]">
+                Deleting this domain revokes DKIM signing for it and stops future sending under this domain. Type{' '}
+                <span className="font-mono font-semibold text-[var(--color-text)]">
+                  {activeDomain.domainName}
+                </span>{' '}
+                to confirm.
+              </p>
+              <Input
+                value={confirmDomainName}
+                onChange={(e) => setConfirmDomainName(e.target.value)}
+                placeholder={activeDomain.domainName}
+              />
+              <label className="flex items-start gap-2 text-xs text-[var(--color-text-muted)]">
+                <input
+                  type="checkbox"
+                  checked={confirmCleanup}
+                  onChange={(e) => setConfirmCleanup(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  I understand existing campaigns using this domain will no longer pass DKIM authentication.
+                </span>
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="ghost" onClick={() => setDeleteDialogOpen(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  disabled={
+                    deleteMutation.isPending ||
+                    confirmDomainName.trim().toLowerCase() !== activeDomain.domainName.toLowerCase() ||
+                    !confirmCleanup
+                  }
+                  onClick={() =>
+                    deleteMutation.mutate({
+                      domainId: activeDomain.id,
+                      confirmDomainName: confirmDomainName.trim(),
+                      confirmCleanup,
+                    })
+                  }
+                >
+                  {deleteMutation.isPending ? 'Deleting...' : 'Delete Domain'}
+                </Button>
+              </div>
+            </div>
+          </AppDialog>
+        ) : null}
+
+        <AddDomainWizard
+          open={wizardOpen}
+          onOpenChange={setWizardOpen}
+          onCompleted={(id) => {
+            invalidateDomainQueries(id);
+            setSelectedDomainId(id);
+            setActiveTab('overview');
+          }}
+          onContinueToSenderIdentities={navigateToSenderIdentities}
+        />
+      </div>
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // FULL-WIDTH DOMAIN DIRECTORY (List View)
+  // ---------------------------------------------------------------------------
   return (
-    <div className="space-y-4">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
+      {/* Page Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold text-[var(--color-text)]">Domains &amp; DNS</h2>
-          <p className="text-xs text-[var(--color-text-muted)]">
-            Manage domain ownership, SPF/DKIM/DMARC authentication, inbound MX routing, and sending readiness.
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--color-text)]">
+            Domains &amp; DNS
+          </h1>
+          <p className="mt-1 text-sm text-[var(--color-text-muted)]">
+            Connect and verify sending domains so your broadcasts reach the inbox safely.
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => {
-              void listQuery.refetch();
-              if (selectedId) void detailQuery.refetch();
-            }}
+            onClick={() => void listQuery.refetch()}
+            disabled={listQuery.isFetching}
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${listQuery.isFetching ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${listQuery.isFetching ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Button onClick={() => setWizardOpen(true)}>
-            <Plus className="h-4 w-4" />
+          <Button size="sm" onClick={() => setWizardOpen(true)}>
+            <Plus className="mr-1.5 h-4 w-4" />
             Add Domain
           </Button>
         </div>
       </div>
 
-      {/* Compact Summary Stats Strip */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-        {[
-          { label: 'Total Domains', value: summary.total, tone: 'text-[var(--color-text)]' },
-          { label: 'Ownership Verified', value: summary.verified, tone: 'text-emerald-600 dark:text-emerald-400' },
-          { label: 'Auth Healthy', value: summary.authHealthy, tone: 'text-emerald-600 dark:text-emerald-400' },
-          { label: 'Auth Incomplete', value: summary.authIncomplete, tone: 'text-amber-600 dark:text-amber-400' },
-          { label: 'Sending Enabled', value: summary.sendingEnabled, tone: 'text-[var(--color-text)]' },
-          {
-            label: 'DNS Errors',
-            value: summary.dnsIssues,
-            tone: summary.dnsIssues > 0 ? 'text-red-600 dark:text-red-400' : 'text-[var(--color-text)]',
-          },
-        ].map((stat) => (
-          <div
-            key={stat.label}
-            className="flex items-center justify-between rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
-          >
-            <span className="text-[11px] text-[var(--color-text-muted)]">{stat.label}</span>
-            <span className={`text-sm font-semibold tabular-nums ${stat.tone}`}>{stat.value}</span>
-          </div>
-        ))}
-      </div>
-
-      {/* Filter & Search Bar */}
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5">
-        <div className="relative min-w-[200px] flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--color-text-muted)]" />
-          <Input
-            className="pl-8"
-            placeholder="Search domains..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-
-        <select
-          aria-label="Filter by verification status"
-          className="h-9 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 text-xs"
-          value={verifiedFilter}
-          onChange={(e) => setVerifiedFilter(e.target.value as 'all' | 'verified' | 'pending')}
-        >
-          <option value="all">All Ownership</option>
-          <option value="verified">Ownership Verified</option>
-          <option value="pending">Pending Ownership</option>
-        </select>
-
-        <select
-          aria-label="Filter by domain role"
-          className="h-9 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 text-xs"
-          value={roleFilter}
-          onChange={(e) => setRoleFilter(e.target.value as 'all' | 'sending' | 'hosting')}
-        >
-          <option value="all">All Roles</option>
-          <option value="sending">Sending Enabled</option>
-          <option value="hosting">Inbound Hosting</option>
-        </select>
-
-        <select
-          aria-label="Filter by health status"
-          className="h-9 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 text-xs"
-          value={healthFilter}
-          onChange={(e) => setHealthFilter(e.target.value)}
-        >
-          <option value="all">All Health States</option>
-          <option value="verified">Healthy</option>
-          <option value="pending_verification">Pending Ownership</option>
-          <option value="auth_incomplete">Auth Incomplete</option>
-          <option value="dns_misconfigured">DNS Error</option>
-          <option value="suspended">Suspended</option>
-          <option value="disabled">Disabled</option>
-        </select>
-
-        <select
-          aria-label="Sort domains"
-          className="h-9 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 text-xs"
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value as 'recent' | 'name' | 'health')}
-        >
-          <option value="recent">Sort: Recent</option>
-          <option value="name">Sort: Name</option>
-          <option value="health">Sort: Health</option>
-        </select>
-      </div>
-
-      {/* Main Split Workspace */}
-      {listQuery.isLoading ? (
-        <div className="grid gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
-          <div className="space-y-2">
-            <Skeleton className="h-20 w-full" />
-            <Skeleton className="h-20 w-full" />
-          </div>
-          <Skeleton className="h-96 w-full" />
-        </div>
-      ) : listQuery.isError ? (
-        <Card className="p-6">
-          <div className="flex items-center justify-between gap-3 text-xs text-red-600 dark:text-red-400">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>Failed to load domains: {listQuery.error instanceof Error ? listQuery.error.message : 'Unknown error'}</span>
+      {/* Compact Summary Cards */}
+      {summary ? (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Card className="p-4">
+            <div className="text-xs text-[var(--color-text-muted)]">Total Domains</div>
+            <div className="mt-1 text-2xl font-semibold text-[var(--color-text)]">{summary.total}</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-xs text-[var(--color-text-muted)]">Verified</div>
+            <div className="mt-1 text-2xl font-semibold text-[var(--color-text)]">{summary.verified}</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-xs text-[var(--color-text-muted)]">Needs Attention</div>
+            <div className="mt-1 text-2xl font-semibold text-[var(--color-text)]">{summary.dnsIssues}</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-xs text-[var(--color-text-muted)]">Sending Enabled</div>
+            <div className="mt-1 text-2xl font-semibold text-[var(--color-text)]">
+              {summary.sendingEnabled}
             </div>
-            <Button size="sm" variant="secondary" onClick={() => listQuery.refetch()}>
-              Retry
-            </Button>
+          </Card>
+        </div>
+      ) : null}
+
+      {/* Search & Status Filters */}
+      <Card className="p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-text-muted)]" />
+            <Input
+              className="pl-9"
+              placeholder="Search domains..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <SlidersHorizontal className="mr-1 h-3.5 w-3.5 text-[var(--color-text-muted)]" />
+            {[
+              { id: 'all', label: 'All' },
+              { id: 'verified', label: 'Verified' },
+              { id: 'dns_misconfigured', label: 'Action required' },
+              { id: 'pending_verification', label: 'Pending' },
+            ].map((filterOpt) => (
+              <button
+                key={filterOpt.id}
+                type="button"
+                onClick={() => setHealthFilter(filterOpt.id)}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                  healthFilter === filterOpt.id
+                    ? 'border-[var(--color-accent)] bg-[var(--color-surface-muted)] text-[var(--color-text)]'
+                    : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+                }`}
+              >
+                {filterOpt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </Card>
+
+      {/* Clean Full-Width Domain Directory */}
+      {listQuery.isLoading ? (
+        <Card className="p-8 text-center text-sm text-[var(--color-text-muted)]">
+          Loading domains...
         </Card>
       ) : domains.length === 0 ? (
-        <Card>
-          <EmptyState
-            icon={<Globe className="h-5 w-5" />}
-            title={search || verifiedFilter !== 'all' || roleFilter !== 'all' || healthFilter !== 'all' ? 'No matching domains' : 'No domains yet'}
-            description={
-              search || verifiedFilter !== 'all' || roleFilter !== 'all' || healthFilter !== 'all'
-                ? 'Try clearing your search query or filters.'
-                : 'Add your first domain using our guided DNS setup wizard to verify ownership, sign outbound messages with DKIM, and configure inbound hosting.'
-            }
-            action={
-              !(search || verifiedFilter !== 'all' || roleFilter !== 'all' || healthFilter !== 'all') ? (
-                <Button onClick={() => setWizardOpen(true)}>Add Domain</Button>
-              ) : (
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setSearch('');
-                    setVerifiedFilter('all');
-                    setRoleFilter('all');
-                    setHealthFilter('all');
-                  }}
-                >
-                  Reset Filters
-                </Button>
-              )
-            }
-          />
-        </Card>
+        <EmptyState
+          icon={<Globe className="h-6 w-6" />}
+          title="No domains configured"
+          description="Connect your sending domain with SPF and DKIM authentication in a few minutes."
+          action={
+            <Button onClick={() => setWizardOpen(true)}>
+              <Plus className="mr-1.5 h-4 w-4" />
+              Add your first domain
+            </Button>
+          }
+        />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[340px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)] items-start">
-          {/* Left Column: Compact Domain List (hidden on mobile when viewing detail) */}
-          <div className={`space-y-2 ${mobileDetailOpen ? 'hidden lg:block' : 'block'}`}>
-            {domains.map((dom: DomainItem) => {
-              const selected = dom.id === selectedId;
-              return (
-                <button
-                  key={dom.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedId(dom.id);
-                    setMobileDetailOpen(true);
-                  }}
-                  className={`w-full rounded-lg border p-3 text-left transition-colors cursor-pointer ${
-                    selected
-                      ? 'border-[var(--color-brand)] bg-[var(--color-brand-soft)]/50 ring-1 ring-[var(--color-brand)]'
-                      : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-xs font-semibold text-[var(--color-text)]">
+        <Card className="overflow-hidden">
+          <div className="divide-y divide-[var(--color-border)]">
+            {domains.map((dom) => (
+              <button
+                key={dom.id}
+                type="button"
+                onClick={() => openDomain(dom, 'overview')}
+                className="flex w-full flex-wrap items-center justify-between gap-4 px-5 py-4 text-left transition hover:bg-[var(--color-surface-muted)]/50"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="text-base font-semibold text-[var(--color-text)]">
                       {dom.domainName}
                     </span>
                     <DomainHealthBadge status={dom.healthStatus} />
                   </div>
-
-                  <div className="mt-2 flex flex-wrap items-center gap-3">
-                    <CompactDnsDot label="Own" state={dom.ownershipVerifiedAt ? 'pass' : 'fail'} />
-                    <CompactDnsDot label="SPF" state={dom.spfStatus} />
-                    <CompactDnsDot label="DKIM" state={dom.dkimStatus} />
-                    <CompactDnsDot label="DMARC" state={dom.dmarcStatus} />
-                    {dom.hostingEnabled && <CompactDnsDot label="MX" state={dom.mxStatus} />}
-                  </div>
-
-                  <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-[var(--color-text-muted)]">
-                    <span>
-                      {dom.sendingEnabled ? 'Sending On' : 'Sending Off'} • {dom.hostingEnabled ? 'Hosting On' : 'Hosting Off'}
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-muted)]">
+                    <span>{getDomainUsageLabel(dom)}</span>
+                    <span aria-hidden="true">&middot;</span>
+                    <span className="inline-flex items-center gap-1">
+                      {dom.healthStatus === 'verified' ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      ) : null}
+                      {getConciseIssueSummary(dom)}
                     </span>
-                    <div className="flex items-center gap-2">
-                      {(dom.warningsCount ?? 0) > 0 && (
-                        <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400">
-                          <AlertTriangle className="h-3 w-3" />
-                          {dom.warningsCount}
-                        </span>
-                      )}
-                      <span>{formatShortTimestamp(dom.lastDnsCheckedAt)}</span>
-                    </div>
                   </div>
-                </button>
-              );
-            })}
+                </div>
+
+                <div className="flex items-center gap-4 shrink-0 text-xs text-[var(--color-text-muted)]">
+                  <span>Last checked: {formatShortTimestamp(dom.lastDnsCheckedAt)}</span>
+                  <ChevronRight className="h-4 w-4" />
+                </div>
+              </button>
+            ))}
           </div>
-
-          {/* Right Column: Full Remaining Width Domain Detail Workspace */}
-          <Card className={`p-5 min-w-0 ${mobileDetailOpen ? 'block' : 'hidden lg:block'}`}>
-            {mobileDetailOpen && (
-              <div className="mb-3 lg:hidden">
-                <Button size="sm" variant="ghost" onClick={() => setMobileDetailOpen(false)}>
-                  <ArrowLeft className="h-3.5 w-3.5" /> Back to domains
-                </Button>
-              </div>
-            )}
-
-            {detailQuery.isLoading ? (
-              <div className="space-y-3">
-                <Skeleton className="h-10 w-2/3" />
-                <Skeleton className="h-8 w-full" />
-                <Skeleton className="h-64 w-full" />
-              </div>
-            ) : detailQuery.isError ? (
-              <div className="flex items-center justify-between gap-3 py-8 text-xs text-red-600 dark:text-red-400">
-                <div className="flex items-center gap-2">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>
-                    Failed to load domain details:{' '}
-                    {detailQuery.error instanceof Error ? detailQuery.error.message : 'Unknown error'}
-                  </span>
-                </div>
-                <Button size="sm" variant="secondary" onClick={() => detailQuery.refetch()}>
-                  Retry
-                </Button>
-              </div>
-            ) : detail ? (
-              <div className="space-y-4">
-                {/* Domain Details Header */}
-                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--color-border)] pb-4">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-mono text-base font-semibold text-[var(--color-text)] truncate">
-                        {detail.domain.domainName}
-                      </h3>
-                      <DomainHealthBadge status={detail.domain.healthStatus} />
-                      {detail.domain.activeDkimSelector && (
-                        <Badge tone="brand">DKIM: {detail.domain.activeDkimSelector}</Badge>
-                      )}
-                      <Badge tone="neutral">DMARC: p={detail.domain.dmarcPolicy}</Badge>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--color-text-muted)]">
-                      <span>Ownership: {detail.domain.ownershipVerifiedAt ? formatShortTimestamp(detail.domain.ownershipVerifiedAt) : 'Pending'}</span>
-                      <span>•</span>
-                      <span>Last DNS check: {formatShortTimestamp(detail.domain.lastDnsCheckedAt)}</span>
-                      <span>•</span>
-                      <span>Auth passed: {formatShortTimestamp(detail.domain.lastAuthPassedAt)}</span>
-                    </div>
-                  </div>
-
-                  <DomainActionsMenu
-                    domain={detail.domain}
-                    verifying={verifyMutation.isPending}
-                    runningDiagnostics={diagSyncMutation.isPending}
-                    regeneratingToken={regenTokenMutation.isPending}
-                    rotatingDkim={rotateDkimMutation.isPending}
-                    deleting={deleteMutation.isPending}
-                    deleteDependencies={deleteDeps}
-                    onVerify={() => verifyMutation.mutate(detail.domain.id)}
-                    onRunDiagnostics={() => diagSyncMutation.mutate(detail.domain.id)}
-                    onRegenerateToken={() => regenTokenMutation.mutate(detail.domain.id)}
-                    onRotateDkim={(selector, algorithm) =>
-                      rotateDkimMutation.mutate({ id: detail.domain.id, selector, algorithm })
-                    }
-                    onUpdateSettings={(patch) => updateMutation.mutate({ id: detail.domain.id, patch })}
-                    onDeleteDomain={(confirmDomainName, confirmCleanup) =>
-                      handleDeleteDomain(detail.domain.id, confirmDomainName, confirmCleanup)
-                    }
-                    onClearDeleteDependencies={() => setDeleteDeps(null)}
-                  />
-                </div>
-
-                {/* Suspended alert */}
-                {detail.domain.isSuspended && (
-                  <div className="flex items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-700 dark:text-red-300">
-                    <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-semibold">Domain Suspended:</span>{' '}
-                      {detail.domain.suspensionReason ?? 'Outbound sending and relay are suspended by compliance policy.'}
-                    </div>
-                  </div>
-                )}
-
-                {/* Top Critical Banner (max 2 items on header to avoid visual clutter) */}
-                {detail.notifications.length > 0 && (
-                  <div className="space-y-1.5">
-                    {detail.notifications.slice(0, 2).map((note) => (
-                      <div
-                        key={note.id}
-                        className={`flex items-start gap-2 rounded-md border px-3 py-2 text-xs ${
-                          note.severity === 'error'
-                            ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
-                            : note.severity === 'warning'
-                              ? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
-                              : 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300'
-                        }`}
-                      >
-                        {note.severity === 'error' ? (
-                          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                        ) : note.severity === 'warning' ? (
-                          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-                        ) : (
-                          <Info className="h-4 w-4 shrink-0 mt-0.5" />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <span className="font-semibold">{note.title}: </span>
-                          <span>{note.message}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* 8-Tab Workspace */}
-                <AppTabs.Root value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-                  <AppTabs.List className="flex flex-wrap gap-1 border-b border-[var(--color-border)] pb-2">
-                    {[
-                      { id: 'overview', label: 'Overview' },
-                      { id: 'dns', label: 'DNS Records' },
-                      { id: 'diagnostics', label: 'Authentication' },
-                      { id: 'deliverability', label: 'Deliverability' },
-                      { id: 'sending', label: 'Sending' },
-                      { id: 'hosting', label: 'Inbound Hosting' },
-                      { id: 'security', label: 'Security' },
-                      { id: 'history', label: 'History & Audit' },
-                    ].map((tab) => (
-                      <AppTabs.Tab
-                        key={tab.id}
-                        value={tab.id}
-                        className="rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] data-[selected]:bg-[var(--color-accent)] data-[selected]:text-[var(--color-accent-fg)] cursor-pointer"
-                      >
-                        {tab.label}
-                      </AppTabs.Tab>
-                    ))}
-                  </AppTabs.List>
-
-                  {/* Tab 1: Overview (Concise health & recommended actions only) */}
-                  <AppTabs.Panel value="overview" className="space-y-4">
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
-                      <div className="rounded-md border border-[var(--color-border)] p-3 space-y-1">
-                        <div className="flex items-center gap-1.5 text-[var(--color-text-muted)]">
-                          <ShieldCheck className="h-3.5 w-3.5" /> Ownership Status
-                        </div>
-                        <div className="font-semibold text-[var(--color-text)]">
-                          {detail.domain.ownershipVerifiedAt
-                            ? `Verified (${formatShortTimestamp(detail.domain.ownershipVerifiedAt)})`
-                            : 'Pending DNS TXT verification'}
-                        </div>
-                      </div>
-
-                      <div className="rounded-md border border-[var(--color-border)] p-3 space-y-1">
-                        <div className="flex items-center gap-1.5 text-[var(--color-text-muted)]">
-                          <Mail className="h-3.5 w-3.5" /> Outbound Sending
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-[var(--color-text)]">
-                            {detail.domain.sendingEnabled ? 'Enabled' : 'Disabled'}
-                          </span>
-                          <AppSwitch
-                            checked={detail.domain.sendingEnabled}
-                            onCheckedChange={(checked) =>
-                              updateMutation.mutate({ id: detail.domain.id, patch: { sendingEnabled: checked } })
-                            }
-                          />
-                        </div>
-                      </div>
-
-                      <div className="rounded-md border border-[var(--color-border)] p-3 space-y-1">
-                        <div className="flex items-center gap-1.5 text-[var(--color-text-muted)]">
-                          <Server className="h-3.5 w-3.5" /> Inbound Hosting
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-[var(--color-text)]">
-                            {detail.domain.hostingEnabled ? 'Enabled' : 'Disabled'}
-                          </span>
-                          <AppSwitch
-                            checked={detail.domain.hostingEnabled}
-                            onCheckedChange={(checked) =>
-                              updateMutation.mutate({ id: detail.domain.id, patch: { hostingEnabled: checked } })
-                            }
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Consolidated Health Report */}
-                    <div className="rounded-md border border-[var(--color-border)] p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h4 className="text-xs font-semibold text-[var(--color-text)]">
-                            Domain Authentication &amp; Infrastructure Health
-                          </h4>
-                          <p className="text-[11px] text-[var(--color-text-muted)]">
-                            Independent verification posture as of{' '}
-                            {formatShortTimestamp(detail.diagnostics.checkedAt ?? detail.domain.lastDnsCheckedAt)}.
-                          </p>
-                        </div>
-                        <DomainHealthBadge status={detail.domain.healthStatus} />
-                      </div>
-
-                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs">
-                        {[
-                          { label: 'Ownership TXT', state: detail.domain.ownershipVerifiedAt ? 'pass' : 'fail' },
-                          { label: 'SPF Authorization', state: detail.domain.spfStatus },
-                          { label: 'DKIM Signing Key', state: detail.domain.dkimStatus },
-                          { label: 'DMARC Policy', state: detail.domain.dmarcStatus },
-                          { label: 'Inbound MX', state: detail.domain.mxStatus },
-                          { label: 'Sending IP rDNS / PTR', state: detail.domain.ptrStatus },
-                        ].map((row) => (
-                          <div
-                            key={row.label}
-                            className="flex items-center justify-between rounded border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 px-2.5 py-2"
-                          >
-                            <span className="text-[var(--color-text)]">{row.label}</span>
-                            <DnsStateBadge state={row.state as DomainItem['spfStatus']} />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Recommended Actions */}
-                    <div className="rounded-md border border-[var(--color-border)] p-4 space-y-2">
-                      <h4 className="text-xs font-semibold text-[var(--color-text)]">Recommended Actions</h4>
-                      {detail.notifications.length === 0 ? (
-                        <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
-                          <CheckCircle2 className="h-4 w-4 shrink-0" />
-                          All verified DNS and authentication checks are healthy. No immediate action required.
-                        </div>
-                      ) : (
-                        <ul className="space-y-2 text-xs text-[var(--color-text-muted)]">
-                          {detail.notifications.map((n) => (
-                            <li key={n.id} className="flex items-start justify-between gap-3">
-                              <div className="flex items-start gap-2">
-                                <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-[var(--color-brand)] shrink-0" />
-                                <div>
-                                  <span className="font-medium text-[var(--color-text)]">{n.title}:</span>{' '}
-                                  {n.recommendedAction ?? n.message}
-                                </div>
-                              </div>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => setActiveTab(n.targetTab)}
-                              >
-                                Fix
-                              </Button>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  </AppTabs.Panel>
-
-                  {/* Tab 2: DNS Records */}
-                  <AppTabs.Panel value="dns">
-                    <DomainDnsRecordsTab
-                      detail={detail}
-                      onVerify={() => verifyMutation.mutate(detail.domain.id)}
-                      onVerifyRecord={(recordId) =>
-                        verifyRecordMutation.mutate({ id: detail.domain.id, recordId })
-                      }
-                      verifying={verifyMutation.isPending}
-                      verifyingRecordId={verifyingRecordId}
-                      onRotateDkim={(selector, algorithm) =>
-                        rotateDkimMutation.mutate({ id: detail.domain.id, selector, algorithm })
-                      }
-                      rotatingDkim={rotateDkimMutation.isPending}
-                      onRevokeDkim={(keyId) => revokeDkimMutation.mutate({ id: detail.domain.id, keyId })}
-                      onUpdateSettings={(patch) => updateMutation.mutate({ id: detail.domain.id, patch })}
-                      updatingSettings={updateMutation.isPending}
-                    />
-                  </AppTabs.Panel>
-
-                  {/* Tab 3: Authentication Diagnostics */}
-                  <AppTabs.Panel value="diagnostics">
-                    <DomainDiagnosticsTab
-                      detail={detail}
-                      onRunDiagnostics={(asyncMode) =>
-                        asyncMode
-                          ? diagAsyncMutation.mutate(detail.domain.id)
-                          : diagSyncMutation.mutate(detail.domain.id)
-                      }
-                      runningSync={diagSyncMutation.isPending}
-                      runningAsync={diagAsyncMutation.isPending}
-                      activeJobStatus={activeJobForSelected}
-                    />
-                  </AppTabs.Panel>
-
-                  {/* Tab 4: Deliverability */}
-                  <AppTabs.Panel value="deliverability">
-                    <DomainDeliverabilityTab detail={detail} />
-                  </AppTabs.Panel>
-
-                  {/* Tab 5: Sending */}
-                  <AppTabs.Panel value="sending">
-                    <DomainSendingConfigTab
-                      detail={detail}
-                      onUpdateSettings={(patch) => updateMutation.mutate({ id: detail.domain.id, patch })}
-                      updating={updateMutation.isPending}
-                    />
-                  </AppTabs.Panel>
-
-                  {/* Tab 6: Inbound Hosting */}
-                  <AppTabs.Panel value="hosting">
-                    <DomainHostingTab
-                      detail={detail}
-                      onUpdateSettings={(patch) => updateMutation.mutate({ id: detail.domain.id, patch })}
-                    />
-                  </AppTabs.Panel>
-
-                  {/* Tab 7: Security */}
-                  <AppTabs.Panel value="security">
-                    <DomainSecurityTab
-                      detail={detail}
-                      onUpdateSettings={(patch) => updateMutation.mutate({ id: detail.domain.id, patch })}
-                      updating={updateMutation.isPending}
-                    />
-                  </AppTabs.Panel>
-
-                  {/* Tab 8: History & Audit */}
-                  <AppTabs.Panel value="history">
-                    <DomainHistoryTab detail={detail} />
-                  </AppTabs.Panel>
-                </AppTabs.Root>
-              </div>
-            ) : null}
-          </Card>
-        </div>
+        </Card>
       )}
 
       <AddDomainWizard
         open={wizardOpen}
         onOpenChange={setWizardOpen}
-        onCompleted={async (domainId) => {
-          await qc.invalidateQueries({ queryKey: ['domains'] });
-          setSelectedId(domainId);
-          setMobileDetailOpen(true);
-          setActiveTab('dns');
+        onCompleted={(id) => {
+          invalidateDomainQueries(id);
+          setSelectedDomainId(id);
+          setActiveTab('overview');
         }}
+        onContinueToSenderIdentities={navigateToSenderIdentities}
       />
     </div>
   );

@@ -18,7 +18,7 @@ import {
   Users,
   Workflow,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
 import { BroadcastsSection } from '../components/marketing/BroadcastsSection.js';
 import {
@@ -50,13 +50,33 @@ export function CampaignsView() {
     try {
       const m = sessionStorage.getItem('fastconnect_broadcast_composer_mode');
       if (m === 'new' || m === 'edit') return 'marketing';
+      const initial = sessionStorage.getItem('fastconnect_marketing_initial_tab');
+      if (initial === 'sender-identities') return 'marketing';
     } catch {
       // ignore
     }
     return 'marketing';
   });
   const [audienceTab, setAudienceTab] = useState<AudienceTab>('subscribers');
-  const [marketingTab, setMarketingTab] = useState<MarketingTab>('broadcasts');
+  const [marketingTab, setMarketingTab] = useState<MarketingTab>(() => {
+    try {
+      const initial = sessionStorage.getItem('fastconnect_marketing_initial_tab');
+      if (initial === 'sender-identities') return 'sender-identities';
+    } catch {
+      // ignore
+    }
+    return 'broadcasts';
+  });
+
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem('fastconnect_marketing_initial_tab')) {
+        sessionStorage.removeItem('fastconnect_marketing_initial_tab');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
   const [automationTab, setAutomationTab] = useState<AutomationTab>('builder');
   const [growthTab, setGrowthTab] = useState<GrowthTab>('forms');
   const [tagFilterShortcut, setTagFilterShortcut] = useState<string | undefined>(undefined);

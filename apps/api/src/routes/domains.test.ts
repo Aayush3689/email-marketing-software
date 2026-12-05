@@ -677,4 +677,123 @@ describe('Enterprise Domains & DNS Authentication Center', () => {
       `[BENCHMARK] 10x domain create=${createMs.toFixed(1)}ms (${(createMs / 10).toFixed(1)}ms/domain), 10x concurrent verify=${verifyMs.toFixed(1)}ms (${(verifyMs / 10).toFixed(1)}ms/domain)`
     );
   });
+
+  it('Configuration-driven DNS requirements, split TXT DKIM, SPF merge suggestion & PTR isolation', async () => {
+    const helo = process.env.MAIL_HELO_DOMAIN || 'mx1.fastconnect.in';
+
+    // 1. Outbound-only domain: omit MX, pass split-quoted DKIM + root/sub TXT + DMARC p=none even when relay PTR fails
+    const outRes = await fetch(`${baseUrl}/v1/domains`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${orgAToken}` },
+      body: JSON.stringify({ domainName: 'outbound-kit.example', sendingEnabled: true, hostingEnabled: false }),
+    });
+    assert.equal(outRes.status, 201);
+    const outCreated = (await outRes.json()) as {
+      domain: { id: string; verificationToken: string };
+      dnsRecords: Array<{ id: string; category?: string }>;
+      dkimKeys: Array<{ publicKeyDnsTxt: string }>;
+    };
+    assert.equal(
+      outCreated.dnsRecords.some((r) => r.id === 'mx'),
+      false,
+      'Outbound-only domain must not require customer MX DNS record',
+    );
+
+    const dkimFull = outCreated.dkimKeys[0]!.publicKeyDnsTxt;
+    const mid = Math.floor(dkimFull.length / 2);
+    const splitDkimQuoted = `"${dkimFull.slice(0, mid)}" "${dkimFull.slice(mid)}"`;
+
+    zone.txt.set('outbound-kit.example', [
+      outCreated.domain.verificationToken,
+      `v=spf1 ip4:198.51.100.25 a:${helo} -all`,
+    ]);
+    zone.txt.set('mp1._domainkey.outbound-kit.example', [splitDkimQuoted]);
+    zone.txt.set('_dmarc.outbound-kit.example', ['v=DMARC1; p=none; rua=mailto:dmarc@outbound-kit.example']);
+    zone.a.set(helo, ['198.51.100.25']);
+    // Intentionally omit/break PTR for 198.51.100.25
+    zone.ptr.delete('198.51.100.25');
+
+    const outVer = await fetch(`${baseUrl}/v1/domains/${outCreated.domain.id}/verify?bypassCache=true`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${orgAToken}` },
+    });
+    assert.equal(outVer.status, 200);
+    const outDetailRes = await fetch(`${baseUrl}/v1/domains/${outCreated.domain.id}`, {
+      headers: { authorization: `Bearer ${orgAToken}` },
+    });
+    assert.equal(outDetailRes.status, 200);
+    const outDetail = (await outDetailRes.json()) as {
+      domain: { healthStatus: string; mxStatus: string; spfStatus: string; dkimStatus: string; dmarcStatus: string };
+      notifications: Array<{ id: string; severity: string }>;
+    };
+    assert.equal(outDetail.domain.spfStatus, 'pass');
+    assert.equal(outDetail.domain.dkimStatus, 'pass');
+    assert.equal(outDetail.domain.dmarcStatus, 'warn'); // p=none monitoring mode
+    assert.equal(outDetail.domain.mxStatus, 'unchecked');
+    assert.equal(outDetail.domain.healthStatus, 'verified');
+    assert.equal(
+      outDetail.notifications.some(
+        (n) => n.severity !== 'info' && (n.id.includes('ptr') || n.id.includes('mx')),
+      ),
+      false,
+    );
+
+    // 2. Existing external SPF & DMARC p=quarantine (nitresult.online-like): suggest SPF merge, pass existing DMARC
+    const extRes = await fetch(`${baseUrl}/v1/domains`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${orgAToken}` },
+      body: JSON.stringify({ domainName: 'godaddy-like.example', sendingEnabled: true, hostingEnabled: false }),
+    });
+    assert.equal(extRes.status, 201);
+    const extCreated = (await extRes.json()) as {
+      domain: { id: string; verificationToken: string };
+      dkimKeys: Array<{ publicKeyDnsTxt: string }>;
+    };
+    zone.txt.set('godaddy-like.example', [
+      extCreated.domain.verificationToken,
+      'v=spf1 include:secureserver.net -all',
+    ]);
+    zone.txt.set('mp1._domainkey.godaddy-like.example', [extCreated.dkimKeys[0]!.publicKeyDnsTxt]);
+    zone.txt.set('_dmarc.godaddy-like.example', [
+      'v=DMARC1; p=quarantine; adkim=r; aspf=r; rua=mailto:dmarc_rua@onsecureserver.net;',
+    ]);
+
+    const extVer = await fetch(`${baseUrl}/v1/domains/${extCreated.domain.id}/verify?bypassCache=true`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${orgAToken}` },
+    });
+    assert.equal(extVer.status, 200);
+    const extJson = (await extVer.json()) as {
+      diagnostics: {
+        records: Array<{
+          id: string;
+          status: string;
+          existingRecordDetected?: boolean;
+          existingPolicySummary?: string | null;
+          mergeSuggestion?: string | null;
+        }>;
+      };
+    };
+    const spfEval = extJson.diagnostics.records.find((r) => r.id === 'spf');
+    const dmarcEval = extJson.diagnostics.records.find((r) => r.id === 'dmarc');
+    assert.equal(spfEval?.status, 'fail');
+    assert.ok(spfEval?.mergeSuggestion?.includes('include:secureserver.net'));
+    assert.equal(dmarcEval?.status, 'warn'); // warns that p=quarantine enforces while SPF fails
+    assert.equal(dmarcEval?.existingRecordDetected, true);
+    assert.ok(dmarcEval?.existingPolicySummary?.includes('quarantine'));
+
+    // 3. Inbound-only domain: omit SPF and DKIM from required DNS records
+    const inRes = await fetch(`${baseUrl}/v1/domains`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${orgAToken}` },
+      body: JSON.stringify({ domainName: 'inbound-only.example', sendingEnabled: false, hostingEnabled: true }),
+    });
+    assert.equal(inRes.status, 201);
+    const inCreated = (await inRes.json()) as { dnsRecords: Array<{ id: string }> };
+    assert.ok(inCreated.dnsRecords.some((r) => r.id === 'mx'));
+    assert.equal(
+      inCreated.dnsRecords.some((r) => r.id === 'spf' || r.id === 'dkim'),
+      false,
+    );
+  });
 });

@@ -24,3 +24,4 @@ spool/
 logs/
 *.log
 .DS_Store
+.trivy-reports/

@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type {
   DnsCheckState,
+  DnsOnboardingProviderCapability,
   DnsRecordDescriptor,
   DnsRecordEvaluation,
   DkimKeySummary,
@@ -27,9 +28,11 @@ import { generateDomainDkimKeyPair } from '../services/dkim-service.js';
 import {
   type DnsLookupAdapter,
   type FullDomainDnsDiagnostics,
+  type InfraDnsConfig,
   buildExpectedDmarcValue,
   computeDomainIndependentStatus,
   createNodeDnsAdapter,
+  deriveExpectedSpfToken,
   diffDnsSnapshots,
   getInfraDnsConfig,
   runFullDomainDiagnostics,
@@ -636,33 +639,76 @@ function relativeHostLabel(fqdn: string, rootDomain: string): string {
   return lowFqdn;
 }
 
+const ONBOARDING_PROVIDERS: DnsOnboardingProviderCapability[] = [
+  {
+    id: 'cloudflare',
+    name: 'Cloudflare',
+    autoSetupSupported: false,
+    authMethod: 'oauth',
+    status: 'coming_soon',
+    description: 'Manual setup available now; Cloudflare OAuth auto-provisioning planned.',
+  },
+  {
+    id: 'godaddy',
+    name: 'GoDaddy',
+    autoSetupSupported: false,
+    authMethod: 'oauth',
+    status: 'coming_soon',
+    description: 'Manual setup available now; Domain Connect / OAuth flow planned.',
+  },
+  {
+    id: 'namecheap',
+    name: 'Namecheap',
+    autoSetupSupported: false,
+    authMethod: 'manual',
+    status: 'coming_soon',
+    description: 'Manual Advanced DNS setup supported with exact short-host copy helpers.',
+  },
+  {
+    id: 'route53',
+    name: 'AWS Route 53',
+    autoSetupSupported: false,
+    authMethod: 'oauth',
+    status: 'coming_soon',
+    description: 'Manual Hosted Zone setup supported including multi-line DKIM string guidance.',
+  },
+];
+
 export function buildRequiredDnsRecords(
   domain: DomainRecord,
-  dkimKeys: StoredDkimKeyRecord[] = []
+  dkimKeys: StoredDkimKeyRecord[] = [],
+  resolvedInfra?: InfraDnsConfig,
+  resolvedHeloIps: string[] = []
 ): DnsRecordDescriptor[] {
-  const infra = getInfraDnsConfig();
-  const spfMechanism = infra.spfIncludeDomain
-    ? `include:${infra.spfIncludeDomain}`
-    : infra.publicIp
-      ? `ip4:${infra.publicIp}`
-      : `a:${infra.heloDomain}`;
+  const infra = resolvedInfra ?? getInfraDnsConfig();
+  const spfMechanism = deriveExpectedSpfToken(infra, resolvedHeloIps);
   const activeKey = dkimKeys.find((k) => k.status === 'active');
   const activeSel = activeKey?.selector ?? domain.activeDkimSelector ?? 'mp1';
   const expectedDkim = activeKey?.publicKeyDnsTxt ?? 'v=DKIM1; k=rsa; p=<generating>';
 
-  const records: DnsRecordDescriptor[] = [
-    {
-      id: 'ownership',
-      section: 'ownership',
-      type: 'TXT',
-      host: `_mailplat-verify.${domain.domainName}`,
-      relativeHost: relativeHostLabel(`_mailplat-verify.${domain.domainName}`, domain.domainName),
-      value: domain.verificationToken,
-      ttl: 300,
-      required: true,
-      purpose: 'Domain ownership verification',
-    },
-    {
+  const records: DnsRecordDescriptor[] = [];
+
+  // 1. Ownership verification TXT (mandatory while pending; reference once verified)
+  const ownershipVerified = Boolean(domain.ownershipVerifiedAt);
+  records.push({
+    id: 'ownership',
+    section: 'ownership',
+    type: 'TXT',
+    host: `_mailplat-verify.${domain.domainName}`,
+    relativeHost: relativeHostLabel(`_mailplat-verify.${domain.domainName}`, domain.domainName),
+    value: domain.verificationToken,
+    ttl: 300,
+    required: !ownershipVerified,
+    requirementTier: ownershipVerified ? 'optional' : 'mandatory',
+    configuredFor: 'ownership',
+    managedBy: 'customer',
+    purpose: 'Domain ownership verification',
+    whyNeeded: 'Proves domain control before production sending is enabled.',
+  });
+
+  // 2. Outbound sending authentication records (only when outbound sending is enabled)
+  if (domain.sendingEnabled) {
+    records.push({
       id: 'spf',
       section: 'outbound',
       type: 'TXT',
@@ -670,21 +716,34 @@ export function buildRequiredDnsRecords(
       relativeHost: relativeHostLabel(domain.customReturnPathDomain || domain.domainName, domain.domainName),
       value: `v=spf1 ${spfMechanism} -all`,
       ttl: 3600,
-      required: domain.sendingEnabled,
-      purpose: 'SPF sender authorization',
-    },
-    {
+      required: true,
+      requirementTier: 'mandatory',
+      configuredFor: 'outbound',
+      managedBy: 'customer',
+      purpose: 'SPF — Authorize FastConnect to send emails',
+      whyNeeded: 'Authorizes FastConnect servers to send mail on behalf of your domain.',
+    });
+
+    records.push({
       id: `dkim-${activeSel}`,
       section: 'outbound',
       type: 'TXT',
       host: activeKey?.dnsRecordName ?? `${activeSel}._domainkey.${domain.domainName}`,
-      relativeHost: relativeHostLabel(activeKey?.dnsRecordName ?? `${activeSel}._domainkey.${domain.domainName}`, domain.domainName),
+      relativeHost: relativeHostLabel(
+        activeKey?.dnsRecordName ?? `${activeSel}._domainkey.${domain.domainName}`,
+        domain.domainName
+      ),
       value: expectedDkim,
       ttl: 3600,
-      required: domain.sendingEnabled,
-      purpose: `DKIM cryptographic signing (active selector: ${activeSel})`,
-    },
-    {
+      required: true,
+      requirementTier: 'mandatory',
+      configuredFor: 'outbound',
+      managedBy: 'customer',
+      purpose: `DKIM — Cryptographic signing (selector: ${activeSel})`,
+      whyNeeded: 'Signs outbound mail cryptographically so providers verify sender authenticity.',
+    });
+
+    records.push({
       id: 'dmarc',
       section: 'outbound',
       type: 'TXT',
@@ -693,9 +752,36 @@ export function buildRequiredDnsRecords(
       value: buildExpectedDmarcValue(domain),
       ttl: 3600,
       required: false,
-      purpose: 'DMARC policy & reporting',
-    },
-    {
+      requirementTier: 'recommended',
+      configuredFor: 'outbound',
+      managedBy: 'customer',
+      purpose: 'DMARC — Domain alignment & reporting policy',
+      whyNeeded: 'Protects your domain from spoofing and enables aggregate authentication reports.',
+    });
+
+    if (domain.customReturnPathDomain) {
+      records.push({
+        id: 'return-path-mx',
+        section: 'outbound',
+        type: 'MX',
+        host: domain.customReturnPathDomain,
+        relativeHost: relativeHostLabel(domain.customReturnPathDomain, domain.domainName),
+        value: `10 ${infra.heloDomain}`,
+        priority: 10,
+        ttl: 3600,
+        required: true,
+        requirementTier: 'mandatory',
+        configuredFor: 'outbound',
+        managedBy: 'customer',
+        purpose: 'Custom Return-Path bounce reception',
+        whyNeeded: 'Routes SMTP bounce notifications directly to FastConnect.',
+      });
+    }
+  }
+
+  // 3. Inbound hosting records (strictly only when inbound hosting is enabled)
+  if (domain.hostingEnabled) {
+    records.push({
       id: 'mx',
       section: 'inbound',
       type: 'MX',
@@ -704,25 +790,16 @@ export function buildRequiredDnsRecords(
       value: `10 ${infra.heloDomain}`,
       priority: 10,
       ttl: 3600,
-      required: domain.hostingEnabled,
-      purpose: domain.hostingEnabled ? 'Inbound mailbox delivery (required)' : 'Inbound MX routing (for bounce/inbox hosting)',
-    },
-  ];
-
-  if (domain.customReturnPathDomain) {
-    records.push({
-      id: 'return-path-mx',
-      section: 'outbound',
-      type: 'MX',
-      host: domain.customReturnPathDomain,
-      relativeHost: relativeHostLabel(domain.customReturnPathDomain, domain.domainName),
-      value: `10 ${infra.heloDomain}`,
-      priority: 10,
-      ttl: 3600,
       required: true,
-      purpose: 'Custom Return-Path bounce reception',
+      requirementTier: 'mandatory',
+      configuredFor: 'inbound',
+      managedBy: 'customer',
+      purpose: 'MX — Inbound mailbox delivery routing',
+      whyNeeded: 'Directs incoming emails for your hosted mailboxes to FastConnect mail servers.',
     });
   }
+
+  // 4. Optional features (strictly shown only when configured/enabled by customer)
   if (domain.customTrackingDomain) {
     records.push({
       id: 'tracking-cname',
@@ -733,7 +810,11 @@ export function buildRequiredDnsRecords(
       value: infra.trackingCnameTarget || infra.heloDomain,
       ttl: 3600,
       required: false,
+      requirementTier: 'optional',
+      configuredFor: 'optional_security',
+      managedBy: 'customer',
       purpose: 'Custom open/click tracking CNAME',
+      whyNeeded: 'Enables branded link tracking using DNS-only resolution.',
     });
   }
   if (domain.mtaStsMode !== 'none') {
@@ -746,7 +827,10 @@ export function buildRequiredDnsRecords(
       value: `v=STSv1; id=${new Date().toISOString().slice(0, 10).replaceAll('-', '')}01`,
       ttl: 3600,
       required: false,
-      purpose: `MTA-STS policy announcement (${domain.mtaStsMode})`,
+      requirementTier: 'optional',
+      configuredFor: 'optional_security',
+      managedBy: 'customer',
+      purpose: `MTA-STS transport policy (${domain.mtaStsMode})`,
     });
   }
   if (domain.tlsRptRua) {
@@ -759,6 +843,9 @@ export function buildRequiredDnsRecords(
       value: `v=TLSRPTv1; rua=${domain.tlsRptRua}`,
       ttl: 3600,
       required: false,
+      requirementTier: 'optional',
+      configuredFor: 'optional_security',
+      managedBy: 'customer',
       purpose: 'SMTP TLS Reporting (TLSRPT)',
     });
   }
@@ -772,6 +859,9 @@ export function buildRequiredDnsRecords(
       value: `v=BIMI1; l=${domain.bimiLogoUrl}${domain.bimiVmcUrl ? `; a=${domain.bimiVmcUrl}` : ''}`,
       ttl: 3600,
       required: false,
+      requirementTier: 'optional',
+      configuredFor: 'optional_security',
+      managedBy: 'customer',
       purpose: 'BIMI brand indicator (optional)',
     });
   }
@@ -786,7 +876,7 @@ function deriveDomainHealthSummary(
   const spfStatus = latestCheck?.spfStatus ?? 'unchecked';
   const dkimStatus = latestCheck?.dkimStatus ?? 'unchecked';
   const dmarcStatus = latestCheck?.dmarcStatus ?? 'unchecked';
-  const mxStatus = latestCheck?.mxStatus ?? 'unchecked';
+  const mxStatus = domain.hostingEnabled ? (latestCheck?.mxStatus ?? 'unchecked') : 'unchecked';
   const ptrStatus = latestCheck?.ptrStatus ?? 'unchecked';
 
   const ownershipExpired =
@@ -816,24 +906,29 @@ function deriveDomainHealthSummary(
   } else if (!domain.ownershipVerifiedAt) {
     healthStatus = 'pending_verification';
   } else if (
-    (domain.sendingEnabled && (spfStatus === 'fail' || dkimStatus === 'fail')) ||
-    (domain.hostingEnabled && mxStatus === 'fail') ||
-    dmarcStatus === 'fail'
+    (domain.sendingEnabled && (spfStatus === 'fail' || dkimStatus === 'fail' || dmarcStatus === 'fail')) ||
+    (domain.hostingEnabled && mxStatus === 'fail')
   ) {
     healthStatus = 'dns_misconfigured';
   } else if (
     (domain.sendingEnabled && (spfStatus !== 'pass' || dkimStatus !== 'pass')) ||
-    (domain.hostingEnabled && mxStatus !== 'pass') ||
-    ptrStatus === 'fail'
+    (domain.hostingEnabled && mxStatus !== 'pass')
   ) {
     healthStatus = 'auth_incomplete';
   } else {
     healthStatus = 'verified';
   }
 
+  // Count only actionable customer DNS failures/incomplete required checks matching domain configuration
   let warningsCount = 0;
-  for (const s of [spfStatus, dkimStatus, dmarcStatus, mxStatus, ptrStatus]) {
-    if (s === 'fail' || s === 'warn') warningsCount += 1;
+  if (!domain.ownershipVerifiedAt) warningsCount += 1;
+  if (domain.sendingEnabled) {
+    if (spfStatus === 'fail') warningsCount += 1;
+    if (dkimStatus === 'fail') warningsCount += 1;
+    if (dmarcStatus === 'fail') warningsCount += 1;
+  }
+  if (domain.hostingEnabled && mxStatus === 'fail') {
+    warningsCount += 1;
   }
 
   return {
@@ -852,39 +947,48 @@ function deriveDomainHealthSummary(
 
 function buildFallbackEvaluations(
   domain: DomainRecord,
-  dkimKeys: StoredDkimKeyRecord[]
+  dkimKeys: StoredDkimKeyRecord[],
+  resolvedInfra?: InfraDnsConfig,
+  resolvedHeloIps: string[] = []
 ): DnsRecordEvaluation[] {
-  return buildRequiredDnsRecords(domain, dkimKeys).map((r, i) => ({
-    id: `${r.type.toLowerCase()}-${i}`,
-    category: r.purpose.includes('ownership')
-      ? 'ownership'
-      : r.purpose.includes('SPF')
-        ? 'spf'
-        : r.purpose.includes('DKIM')
-          ? 'dkim'
-          : r.purpose.includes('DMARC')
+  return buildRequiredDnsRecords(domain, dkimKeys, resolvedInfra, resolvedHeloIps).map((r) => ({
+    id: r.id,
+    category: r.id.startsWith('dkim-')
+      ? 'dkim'
+      : r.id === 'ownership'
+        ? 'ownership'
+        : r.id === 'spf'
+          ? 'spf'
+          : r.id === 'dmarc'
             ? 'dmarc'
-            : r.purpose.includes('Return-Path')
+            : r.id === 'return-path-mx'
               ? 'return_path'
-              : r.purpose.includes('tracking')
+              : r.id === 'tracking-cname'
                 ? 'cname'
-                : r.purpose.includes('MTA-STS')
+                : r.id === 'mta-sts'
                   ? 'mta_sts'
-                  : r.purpose.includes('TLS')
+                  : r.id === 'tls-rpt'
                     ? 'tls_rpt'
-                    : r.purpose.includes('BIMI')
+                    : r.id === 'bimi'
                       ? 'bimi'
                       : 'mx',
-    type: r.type as DnsRecordEvaluation['type'],
+    type: r.type,
     host: r.host,
     expected: r.value,
     detected: [],
-    status: 'unchecked',
-    required: !r.purpose.includes('optional'),
+    status: r.id === 'ownership' && domain.ownershipVerifiedAt ? 'pass' : 'unchecked',
+    required: r.required,
+    ...(r.requirementTier ? { requirementTier: r.requirementTier } : {}),
+    ...(r.configuredFor ? { configuredFor: r.configuredFor } : {}),
+    ...(r.managedBy ? { managedBy: r.managedBy } : {}),
+    ...(r.purpose ? { purpose: r.purpose } : {}),
+    ...(r.whyNeeded ? { whyNeeded: r.whyNeeded } : {}),
+    ...(r.priority !== undefined ? { priority: r.priority } : {}),
+    ttl: r.ttl,
     propagationStatus: 'unchecked',
     resolver: 'not checked yet',
     error: null,
-    remediation: 'Run DNS Diagnostics to check live DNS records.',
+    remediation: 'Click Verify DNS Records to check live DNS.',
     checkedAt: null,
   }));
 }
@@ -954,6 +1058,23 @@ export function createDomainsRouter(deps: {
     cur.count += 1;
   }
 
+  async function resolveLiveInfra(bypassCache?: boolean): Promise<{
+    infra: InfraDnsConfig;
+    heloIps: string[];
+    mtaStatus: Awaited<ReturnType<MtaDomainSyncClient['getDkimStatus']>> | null;
+  }> {
+    const infra = getInfraDnsConfig();
+    const mtaStatus = mtaSync ? await mtaSync.getDkimStatus().catch(() => null) : null;
+    const heloIps = infra.publicIp
+      ? [infra.publicIp]
+      : (
+          await dnsAdapter
+            .resolve4(infra.heloDomain, bypassCache ? { bypassCache: true } : undefined)
+            .catch(() => null)
+        )?.records ?? [];
+    return { infra, heloIps, mtaStatus };
+  }
+
   async function executeDiagnosticsForDomain(
     domain: DomainRecord,
     triggerSource: DomainDnsJobRecord['triggerSource'],
@@ -964,16 +1085,27 @@ export function createDomainsRouter(deps: {
       actorUserId?: string | null;
       actorIp?: string | null;
     }
-  ): Promise<{ report: FullDomainDnsDiagnostics; historyItem: DomainDnsCheckHistoryItem | null; updatedDomain: DomainRecord }> {
-    const keys = deps.store.listDkimKeys ? await deps.store.listDkimKeys(domain.id) : [];
+  ): Promise<{
+    report: FullDomainDnsDiagnostics;
+    historyItem: DomainDnsCheckHistoryItem | null;
+    updatedDomain: DomainRecord;
+    infra: InfraDnsConfig;
+    heloIps: string[];
+  }> {
+    const [keys, live] = await Promise.all([
+      deps.store.listDkimKeys ? deps.store.listDkimKeys(domain.id) : Promise.resolve([]),
+      resolveLiveInfra(options?.bypassCache),
+    ]);
     const report = await runFullDomainDiagnostics(
       {
         ...domain,
         dkimKeys: keys,
-        mtaLoadedSelectors,
+        mtaLoadedSelectors:
+          mtaLoadedSelectors ??
+          live.mtaStatus?.activeSelectors?.[domain.domainName.toLowerCase()],
       },
       dnsAdapter,
-      getInfraDnsConfig(),
+      live.infra,
       options?.bypassCache ? { bypassCache: true } : {}
     );
 
@@ -996,7 +1128,7 @@ export function createDomainsRouter(deps: {
         afterState: { ownershipVerifiedAt: updatedDomain.ownershipVerifiedAt },
       });
     }
-    return { report, historyItem, updatedDomain };
+    return { report, historyItem, updatedDomain, infra: live.infra, heloIps: live.heloIps };
   }
 
   router.get('/domains', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
@@ -1071,7 +1203,10 @@ export function createDomainsRouter(deps: {
       sendingEnabled: parsed.sendingEnabled,
       hostingEnabled: parsed.hostingEnabled,
     });
-    const dkimKeys = deps.store.listDkimKeys ? await deps.store.listDkimKeys(domain.id) : [];
+    const [dkimKeys, live] = await Promise.all([
+      deps.store.listDkimKeys ? deps.store.listDkimKeys(domain.id) : Promise.resolve([]),
+      resolveLiveInfra(),
+    ]);
     await mtaSync?.reloadDkim().catch(() => null);
     await deps.store.recordDomainAudit?.({
       actorUserId: req.auth?.sub ?? null,
@@ -1081,7 +1216,12 @@ export function createDomainsRouter(deps: {
       action: 'domain.created',
       afterState: { domainName: domain.domainName, sendingEnabled: domain.sendingEnabled, hostingEnabled: domain.hostingEnabled },
     });
-    res.status(201).json({ domain, dnsRecords: buildRequiredDnsRecords(domain, dkimKeys), dkimKeys });
+    res.status(201).json({
+      domain,
+      dnsRecords: buildRequiredDnsRecords(domain, dkimKeys, live.infra, live.heloIps),
+      dkimKeys,
+      onboardingProviders: ONBOARDING_PROVIDERS,
+    });
   });
 
   router.get('/domains/:domainId', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
@@ -1096,7 +1236,7 @@ export function createDomainsRouter(deps: {
       await deps.store.ensureInitialDkimKey(domain.id, domain.domainName, defaultSel);
     }
 
-    const [dkimKeys, history, deliverability, hosting, auditEvents, mtaStatus] = await Promise.all([
+    const [dkimKeys, history, deliverability, hosting, auditEvents, live] = await Promise.all([
       deps.store.listDkimKeys ? deps.store.listDkimKeys(domain.id) : Promise.resolve([]),
       deps.store.listDnsCheckHistory ? deps.store.listDnsCheckHistory(domain.id, 15) : Promise.resolve([]),
       deps.store.getDeliverabilityMetrics
@@ -1108,15 +1248,17 @@ export function createDomainsRouter(deps: {
       deps.store.listDomainAuditEvents
         ? deps.store.listDomainAuditEvents(orgId, domain.id)
         : Promise.resolve([]),
-      mtaSync ? mtaSync.getDkimStatus().catch(() => null) : Promise.resolve(null),
+      resolveLiveInfra(),
     ]);
 
     const latestCheck = history[0];
+    const mtaStatus = live.mtaStatus;
     const mtaLoadedSelectors = mtaStatus?.activeSelectors?.[domain.domainName.toLowerCase()] ?? [];
     const summaryItem = deriveDomainHealthSummary(domain, latestCheck, hosting?.mailboxCount ?? 0);
-    const records = latestCheck?.records ?? buildFallbackEvaluations(domain, dkimKeys);
+    const records =
+      latestCheck?.records ?? buildFallbackEvaluations(domain, dkimKeys, live.infra, live.heloIps);
     const dkimSummaries = buildDkimSummaries(domain, dkimKeys, latestCheck, mtaLoadedSelectors, Boolean(mtaStatus));
-    const infra = getInfraDnsConfig();
+    const infra = live.infra;
 
     const notifications: DomainNotification[] = [];
     if (domain.isSuspended) {
@@ -1142,22 +1284,53 @@ export function createDomainsRouter(deps: {
       });
     }
     for (const r of records) {
+      // Avoid duplicating ownership banner or alarming customer about unconfigured inbound MX, valid DMARC p=none, or platform-managed PTR
+      if (r.category === 'ownership') continue;
+      if (r.category === 'mx' && !domain.hostingEnabled) continue;
+      if ((r.category === 'spf' || r.category === 'dkim' || r.category === 'dmarc') && !domain.sendingEnabled) continue;
+      if (r.category === 'dmarc' && r.existingRecordDetected && r.status === 'warn') continue;
+      if (r.category === 'a' || r.category === 'aaaa' || r.category === 'ptr') {
+        if (r.category === 'ptr' && r.status === 'fail' && r.remediation) {
+          notifications.push({
+            id: `rec-${r.id}`,
+            severity: 'info',
+            code: 'DNS_PTR_ADVISORY',
+            title: 'Reverse DNS (PTR) check',
+            message: r.remediation,
+            recommendedAction: 'Review server reverse DNS settings in Advanced Diagnostics.',
+            targetTab: 'diagnostics',
+          });
+        }
+        continue;
+      }
+
       if ((r.status === 'fail' || r.status === 'warn') && r.remediation) {
         notifications.push({
           id: `rec-${r.id}`,
           severity: r.status === 'fail' ? 'error' : 'warning',
           code: `DNS_${r.category.toUpperCase()}_${r.status.toUpperCase()}`,
-          title: `${r.type} ${r.host} (${r.status})`,
+          title:
+            r.category === 'spf'
+              ? 'SPF authorization needs attention'
+              : r.category === 'dkim'
+                ? 'DKIM record needs attention'
+                : r.category === 'dmarc'
+                  ? 'DMARC policy notice'
+                  : r.category === 'mx'
+                    ? 'Inbound MX record needs attention'
+                    : `${r.type} ${r.host} (${r.status})`,
           message: r.remediation,
-          recommendedAction: `Update ${r.type} record at ${r.host}.`,
-          targetTab: r.category === 'mx' ? 'hosting' : r.category === 'ptr' ? 'deliverability' : 'dns',
+          recommendedAction: r.mergeSuggestion
+            ? `Update ${r.type} at ${r.host} to: ${r.mergeSuggestion}`
+            : `Update ${r.type} record at ${r.host}.`,
+          targetTab: r.category === 'mx' ? 'hosting' : 'dns',
         });
       }
     }
 
     res.json({
       domain: summaryItem,
-      dnsRecords: buildRequiredDnsRecords(domain, dkimKeys),
+      dnsRecords: buildRequiredDnsRecords(domain, dkimKeys, infra, live.heloIps),
       diagnostics: {
         checkedAt: latestCheck?.checkedAt ?? null,
         records,
@@ -1168,9 +1341,10 @@ export function createDomainsRouter(deps: {
       history,
       auditEvents,
       notifications,
+      onboardingProviders: ONBOARDING_PROVIDERS,
       infra: {
         heloDomain: infra.heloDomain,
-        publicIp: infra.publicIp ?? null,
+        publicIp: infra.publicIp ?? live.heloIps[0] ?? null,
         spfIncludeDomain: infra.spfIncludeDomain ?? null,
         trackingCnameTarget: infra.trackingCnameTarget ?? null,
         mtaNodeId: mtaStatus?.nodeId ?? null,
@@ -1194,7 +1368,7 @@ export function createDomainsRouter(deps: {
     }
     const mtaStatus = mtaSync ? await mtaSync.getDkimStatus().catch(() => null) : null;
     const mtaLoaded = mtaStatus?.activeSelectors?.[domain.domainName.toLowerCase()];
-    const { report, updatedDomain } = await executeDiagnosticsForDomain(domain, 'verify', mtaLoaded, {
+    const { report, updatedDomain, infra, heloIps } = await executeDiagnosticsForDomain(domain, 'verify', mtaLoaded, {
       bypassCache,
       actorUserId: req.auth?.sub ?? null,
       actorIp: req.ip ?? null,
@@ -1208,7 +1382,9 @@ export function createDomainsRouter(deps: {
       diagnostics: report,
       dnsRecords: buildRequiredDnsRecords(
         updatedDomain,
-        deps.store.listDkimKeys ? await deps.store.listDkimKeys(updatedDomain.id) : []
+        deps.store.listDkimKeys ? await deps.store.listDkimKeys(updatedDomain.id) : [],
+        infra,
+        heloIps
       ),
       message: report.ownershipMatched
         ? 'Domain ownership verified via live DNS lookup'

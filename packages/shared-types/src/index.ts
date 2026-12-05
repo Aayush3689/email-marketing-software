@@ -428,6 +428,19 @@ export type DomainOwnershipState =
 export type DomainAuthHealthState = 'verified' | 'warning' | 'failed' | 'not_configured' | 'unknown';
 export type DomainReadinessState = 'ready' | 'warning' | 'blocked' | 'not_configured' | 'not_ready';
 
+export type DnsRequirementTier = 'mandatory' | 'recommended' | 'optional' | 'infrastructure';
+export type DnsConfiguredScope = 'ownership' | 'outbound' | 'inbound' | 'optional_security' | 'infrastructure';
+export type DnsManagedBy = 'customer' | 'platform';
+
+export interface DnsOnboardingProviderCapability {
+  id: 'cloudflare' | 'godaddy' | 'namecheap' | 'route53';
+  name: string;
+  autoSetupSupported: boolean;
+  authMethod: 'oauth' | 'manual';
+  status: 'coming_soon' | 'available';
+  description: string;
+}
+
 export interface DomainIndependentStatus {
   ownershipStatus: DomainOwnershipState;
   dnsVerificationStatus: DnsCheckState;
@@ -459,6 +472,9 @@ export interface DnsRecordEvaluation {
   detected: string[];
   status: DnsCheckState;
   required: boolean;
+  requirementTier?: DnsRequirementTier;
+  configuredFor?: DnsConfiguredScope;
+  managedBy?: DnsManagedBy;
   propagationStatus: 'propagated' | 'partial' | 'not_found' | 'error' | 'unchecked';
   resolver: string;
   error: string | null;
@@ -467,6 +483,10 @@ export interface DnsRecordEvaluation {
   cached?: boolean;
   latencyMs?: number;
   purpose?: string;
+  whyNeeded?: string;
+  existingRecordDetected?: boolean;
+  existingPolicySummary?: string | null;
+  mergeSuggestion?: string | null;
   priority?: number;
   recommendedAction?: string;
   remediation: string;
@@ -497,7 +517,16 @@ export interface DomainNotification {
   title: string;
   message: string;
   recommendedAction: string;
-  targetTab: 'overview' | 'dns' | 'diagnostics' | 'deliverability' | 'sending' | 'hosting' | 'security';
+  targetTab:
+    | 'overview'
+    | 'dns'
+    | 'authentication'
+    | 'diagnostics'
+    | 'deliverability'
+    | 'sending'
+    | 'hosting'
+    | 'security'
+    | 'history';
 }
 
 export interface DomainDnsCheckHistoryItem {
@@ -563,7 +592,11 @@ export interface DnsRecordDescriptor {
   priority?: number;
   ttl: number;
   required: boolean;
+  requirementTier?: DnsRequirementTier;
+  configuredFor?: DnsConfiguredScope;
+  managedBy?: DnsManagedBy;
   purpose: string;
+  whyNeeded?: string;
 }
 
 export type SenderIdentityStatus = 'active' | 'inactive';
