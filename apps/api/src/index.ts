@@ -29,6 +29,9 @@ import {
 import { InMemoryWebhookStore } from './routes/webhooks.js';
 import { PgMarketingPlatformStore, runMarketingBackgroundTick } from './stores/pg-marketing-platform-store.js';
 import { PgSenderIdentityStore } from './stores/pg-sender-identity-store.js';
+import { InMemoryDnsProviderStore } from './stores/dns-provider-store.js';
+import { PgDnsProviderStore } from './stores/pg-dns-provider-store.js';
+import { runDnsSyncWorkerTick } from './services/dns-providers/dns-sync-worker.js';
 import {
   PgAnalyticsStore,
   PgAuthStore,
@@ -45,6 +48,9 @@ const useInMemory = process.env.USE_IN_MEMORY_STORES === 'true';
 
 const authStore = useInMemory ? new InMemoryAuthStore() : new PgAuthStore(pgPool);
 const domainStore = useInMemory ? new InMemoryDomainStore() : new PgDomainStore(pgPool);
+const dnsProviderStore = useInMemory
+  ? new InMemoryDnsProviderStore()
+  : new PgDnsProviderStore(pgPool);
 const mailboxStore = useInMemory ? new InMemoryMailboxStore() : new PgMailboxStore(pgPool);
 const credentialsStore = useInMemory
   ? new InMemoryCredentialsStore()
@@ -134,6 +140,8 @@ const app = createApp({
           })
         : new LocalSpoolWriter(config.SPOOL_DIR),
   },
+  dnsProviderStore,
+  dnsAutoApplyEnabled: config.DNS_AUTO_APPLY_ENABLED,
 });
 
 const server = app.listen(config.API_PORT, config.API_HOST, () => {
@@ -259,6 +267,21 @@ const dnsAutoTimer = setInterval(() => {
   })();
 }, 120_000);
 dnsAutoTimer.unref();
+
+const dnsProviderSyncTimer = setInterval(() => {
+  if (useInMemory) return;
+  void runDnsSyncWorkerTick({
+    dnsProviderStore,
+    domainStore,
+    dnsAdapter: createNodeDnsAdapter(config.DNS_CHECK_TIMEOUT_MS),
+    autoApplyEnabled: config.DNS_AUTO_APPLY_ENABLED,
+  }).catch((err) => {
+    logger.warn('Automatic DNS sync worker tick failed', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  });
+}, config.DNS_SYNC_POLL_INTERVAL_MS);
+dnsProviderSyncTimer.unref();
 
 const marketingAutoTimer = setInterval(() => {
   if (useInMemory || !(marketingStore instanceof PgMarketingPlatformStore)) return;
@@ -398,6 +421,7 @@ marketingAutoTimer.unref();
 
 async function shutdown(signal: string): Promise<void> {
   clearInterval(dnsAutoTimer);
+  clearInterval(dnsProviderSyncTimer);
   clearInterval(marketingAutoTimer);
   logger.info('Shutting down API server', { signal });
   server.close(async () => {

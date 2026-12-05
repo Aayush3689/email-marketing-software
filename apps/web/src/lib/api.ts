@@ -6,8 +6,17 @@ import type {
   BroadcastAnalyticsSummary,
   ContactImportJobItem,
   CustomFieldDef,
+  DnsBindingSummary,
+  DnsChangeOperationRecord,
+  DnsChangePlan,
   DnsCheckState,
   DnsOnboardingProviderCapability,
+  DnsOperationAuditItem,
+  DnsProviderAuthType,
+  DnsProviderConnectionSummary,
+  DnsProviderDetectionResult,
+  DnsProviderRegistryEntry,
+  DnsProviderZone,
   DnsRecordEvaluation,
   DkimKeySummary,
   DomainDeliverabilityMetrics,
@@ -544,6 +553,119 @@ export const api = {
     apiFetch<{ domain: DomainItem }>(`/v1/domains/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteDomain: (id: string, body: { confirmDomainName: string; confirmCleanup: boolean }) =>
     apiFetch<void>(`/v1/domains/${id}`, { method: 'DELETE', body: JSON.stringify(body) }),
+
+  listDnsProviders: () =>
+    apiFetch<{ providers: DnsProviderRegistryEntry[]; autoApplyEnabled: boolean }>('/v1/dns-providers'),
+  listDnsConnections: () =>
+    apiFetch<{ connections: DnsProviderConnectionSummary[] }>('/v1/dns-connections'),
+  createDnsConnection: (body: {
+    providerId: string;
+    label: string;
+    authType?: DnsProviderAuthType;
+    environment?: 'sandbox' | 'production';
+    credentials: Record<string, string>;
+  }) =>
+    apiFetch<{ connection: DnsProviderConnectionSummary }>('/v1/dns-connections', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  validateDnsConnection: (connectionId: string) =>
+    apiFetch<{
+      valid: boolean;
+      accountLabel?: string;
+      error?: string;
+      connection: DnsProviderConnectionSummary;
+    }>(`/v1/dns-connections/${connectionId}/validate`, { method: 'POST' }),
+  rotateDnsConnection: (
+    connectionId: string,
+    body: { label?: string; credentials?: Record<string, string> }
+  ) =>
+    apiFetch<{ connection: DnsProviderConnectionSummary }>(
+      `/v1/dns-connections/${connectionId}/rotate`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  deleteDnsConnection: (connectionId: string) =>
+    apiFetch<{ deleted: boolean }>(`/v1/dns-connections/${connectionId}`, { method: 'DELETE' }),
+  listDnsConnectionZones: (connectionId: string, domain?: string) =>
+    apiFetch<{ zones: DnsProviderZone[] }>(
+      `/v1/dns-connections/${connectionId}/zones${domain ? `?domain=${encodeURIComponent(domain)}` : ''}`
+    ),
+  detectDomainDnsProvider: (domainId: string) =>
+    apiFetch<{
+      detection: DnsProviderDetectionResult;
+      binding: DnsBindingSummary | null;
+      domainConnect: {
+        supported: boolean;
+        providerDomain: string | null;
+        consentApplyUrl: string | null;
+        notice: string;
+      };
+    }>(`/v1/domains/${domainId}/provider-detection`),
+  getDomainDnsBinding: (domainId: string) =>
+    apiFetch<{ binding: DnsBindingSummary | null }>(`/v1/domains/${domainId}/dns-binding`),
+  upsertDomainDnsBinding: (
+    domainId: string,
+    body: {
+      connectionId: string | null;
+      zoneId?: string | null;
+      zoneName?: string | null;
+      autoSyncEnabled?: boolean;
+    }
+  ) =>
+    apiFetch<{ binding: DnsBindingSummary }>(`/v1/domains/${domainId}/dns-binding`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  previewDomainDnsPlan: (
+    domainId: string,
+    body?: {
+      connectionId?: string;
+      zoneId?: string;
+      zoneName?: string;
+      allowMxReplacement?: boolean;
+    }
+  ) =>
+    apiFetch<{ plan: DnsChangePlan; existingRecordCount: number; zone: DnsProviderZone }>(
+      `/v1/domains/${domainId}/dns-plan`,
+      { method: 'POST', body: JSON.stringify(body ?? {}) }
+    ),
+  applyDomainDnsPlan: (
+    domainId: string,
+    body: {
+      connectionId?: string;
+      zoneId?: string;
+      zoneName?: string;
+      approved: boolean;
+      allowMxReplacement?: boolean;
+      idempotencyKey?: string;
+      verifyImmediately?: boolean;
+    }
+  ) =>
+    apiFetch<{
+      operation: DnsChangeOperationRecord;
+      binding: DnsBindingSummary | null;
+      idempotentReplay?: boolean;
+    }>(`/v1/domains/${domainId}/dns-apply`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listDomainDnsOperations: (domainId: string) =>
+    apiFetch<{ operations: DnsChangeOperationRecord[] }>(`/v1/domains/${domainId}/dns-operations`),
+  verifyDomainDnsOperation: (domainId: string, operationId: string) =>
+    apiFetch<{ operation: DnsChangeOperationRecord; binding: DnsBindingSummary | null }>(
+      `/v1/domains/${domainId}/dns-operations/${operationId}/verify`,
+      { method: 'POST' }
+    ),
+  listDomainDnsAudit: (domainId: string) =>
+    apiFetch<{ logs: DnsOperationAuditItem[] }>(`/v1/domains/${domainId}/dns-audit`),
+  checkDomainDnsDrift: (domainId: string) =>
+    apiFetch<{ binding: DnsBindingSummary | null }>(`/v1/domains/${domainId}/dns-drift/check`, {
+      method: 'POST',
+    }),
+  ignoreDomainDnsDrift: (domainId: string) =>
+    apiFetch<{ binding: DnsBindingSummary | null }>(`/v1/domains/${domainId}/dns-drift/ignore`, {
+      method: 'POST',
+    }),
 
   listApiKeys: () => apiFetch<{ apiKeys: ApiKeyItem[] }>('/v1/api-keys'),
   createApiKey: (body: { name: string; scopes: string[]; rateLimitRpm: number }) =>

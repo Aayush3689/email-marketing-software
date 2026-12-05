@@ -20,6 +20,10 @@ import {
   type DomainStore,
   type MtaDomainSyncClient,
 } from './routes/domains.js';
+import { createDnsProvidersRouter } from './routes/dns-providers.js';
+import type { DnsProviderAdapter, ProviderFetchFn } from './services/dns-providers/types.js';
+import type { DnsProviderStore } from './stores/dns-provider-store.js';
+import { InMemoryDnsProviderStore } from './stores/dns-provider-store.js';
 import type { DnsLookupAdapter } from './services/dns-verifier.js';
 import {
   buildBasicRfc5322Mime,
@@ -58,6 +62,10 @@ export interface AppDependencies {
   jwtSecret?: string;
   authStore?: AuthStore;
   domainStore?: DomainStore;
+  dnsProviderStore?: DnsProviderStore;
+  dnsAutoApplyEnabled?: boolean;
+  dnsProviderCustomAdapters?: ReadonlyMap<string, DnsProviderAdapter>;
+  dnsProviderHttpFetch?: ProviderFetchFn;
   dnsAdapter?: DnsLookupAdapter;
   mtaDomainSync?: MtaDomainSyncClient;
   mailboxStore?: MailboxStore;
@@ -122,6 +130,18 @@ export function createApp(deps: AppDependencies): Express {
         jwtSecret: deps.jwtSecret,
         ...(deps.dnsAdapter ? { dnsAdapter: deps.dnsAdapter } : {}),
         ...(deps.mtaDomainSync ? { mtaSync: deps.mtaDomainSync } : {}),
+      })
+    );
+    app.use(
+      '/v1',
+      createDnsProvidersRouter({
+        dnsProviderStore: deps.dnsProviderStore ?? new InMemoryDnsProviderStore(),
+        domainStore: deps.domainStore,
+        jwtSecret: deps.jwtSecret,
+        ...(deps.dnsAdapter ? { dnsAdapter: deps.dnsAdapter } : {}),
+        ...(deps.dnsAutoApplyEnabled !== undefined ? { autoApplyEnabled: deps.dnsAutoApplyEnabled } : {}),
+        ...(deps.dnsProviderCustomAdapters ? { customAdapters: deps.dnsProviderCustomAdapters } : {}),
+        ...(deps.dnsProviderHttpFetch ? { httpFetch: deps.dnsProviderHttpFetch } : {}),
       })
     );
   }

@@ -23,6 +23,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { AddDomainWizard } from '../components/domains/AddDomainWizard.js';
+import { DnsProviderConnectionsDialog } from '../components/domains/DnsProviderConnectionsDialog.js';
 import {
   DomainDeliverabilityTab,
   DomainSendingConfigTab,
@@ -108,6 +109,7 @@ export function DomainsView() {
   const [search, setSearch] = useState('');
   const [healthFilter, setHealthFilter] = useState<string>('all');
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [providersDialogOpen, setProvidersDialogOpen] = useState(false);
 
   const [verifyingRecordId, setVerifyingRecordId] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -789,6 +791,14 @@ export function DomainsView() {
           <Button
             variant="secondary"
             size="sm"
+            onClick={() => setProvidersDialogOpen(true)}
+          >
+            <KeyRound className="mr-1.5 h-3.5 w-3.5" />
+            DNS Providers
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => void listQuery.refetch()}
             disabled={listQuery.isFetching}
           >
@@ -937,6 +947,11 @@ export function DomainsView() {
           setActiveTab('overview');
         }}
         onContinueToSenderIdentities={navigateToSenderIdentities}
+      />
+
+      <DnsProviderConnectionsDialog
+        open={providersDialogOpen}
+        onOpenChange={setProvidersDialogOpen}
       />
     </div>
   );

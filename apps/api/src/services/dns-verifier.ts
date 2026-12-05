@@ -35,6 +35,7 @@ export interface DnsLookupAdapter {
   resolve4(fqdn: string, opts?: DnsLookupOptions): Promise<DnsQueryResult<string>>;
   resolve6(fqdn: string, opts?: DnsLookupOptions): Promise<DnsQueryResult<string>>;
   resolveCname(fqdn: string, opts?: DnsLookupOptions): Promise<DnsQueryResult<string>>;
+  resolveNs?(fqdn: string, opts?: DnsLookupOptions): Promise<DnsQueryResult<string>>;
   reverse(ip: string, opts?: DnsLookupOptions): Promise<DnsQueryResult<string>>;
   resolveTxtAt?(resolverIp: string, fqdn: string, opts?: DnsLookupOptions): Promise<DnsQueryResult<string>>;
   fetchMtaStsPolicy?(domain: string): Promise<{ ok: boolean; status: number | null; body: string | null; error: string | null }>;
@@ -423,6 +424,18 @@ export function createNodeDnsAdapter(
           return { records: res.map((h) => normalizeDnsHost(h)) };
         }
       ),
+    resolveNs: (fqdn, opts) => {
+      const norm = normalizeDnsHost(fqdn);
+      return executeWithRetry<string>(
+        `NS:sys:${norm}`,
+        `NS ${norm}`,
+        opts?.bypassCache,
+        async () => {
+          const res = await sys.resolveNs(norm);
+          return { records: res.map((ns) => normalizeDnsHost(ns)) };
+        }
+      );
+    },
     fetchMtaStsPolicy: async (domain) => {
       const host = `mta-sts.${normalizeDnsHost(domain)}`;
       try {

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { DomainDetailResponse, DomainUpdatePatch } from '../../lib/api.js';
+import { AutoDnsSyncPanel } from './AutoDnsSyncPanel.js';
 import {
   DnsStateBadge,
   copyToClipboard,
@@ -366,6 +367,8 @@ export function DomainDnsRecordsTab({
 
   return (
     <div className="space-y-5">
+      <AutoDnsSyncPanel domain={detail.domain} onDnsUpdated={onVerify} />
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h4 className="text-sm font-semibold text-[var(--color-text)]">Required DNS Setup</h4>

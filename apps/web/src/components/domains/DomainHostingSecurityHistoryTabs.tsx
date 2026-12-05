@@ -1,7 +1,8 @@
 import { AppSwitch, Badge, Button, Input } from '@mail/ui';
 import { Inbox, Info, Lock, ShieldCheck } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import type { DomainDetailResponse, DomainUpdatePatch } from '../../lib/api.js';
+import { api, type DomainDetailResponse, type DomainUpdatePatch } from '../../lib/api.js';
 import { DnsStateBadge, formatShortTimestamp } from './DomainStatusBadge.js';
 
 function formatBytes(bytes: number): string {
@@ -265,69 +266,123 @@ max_age: ${Number(mtaStsMaxAge) || 86400}`}
 }
 
 export function DomainHistoryTab({ detail }: { detail: DomainDetailResponse }) {
-  const { history, auditEvents } = detail;
+  const { history, auditEvents, domain } = detail;
+  const dnsAuditQuery = useQuery({
+    queryKey: ['domain-dns-audit', domain.id],
+    queryFn: () => api.listDomainDnsAudit(domain.id),
+  });
+  const dnsAuditLogs = dnsAuditQuery.data?.logs ?? [];
 
   return (
-    <div className="grid gap-5 lg:grid-cols-2 text-xs">
-      <div className="space-y-2">
-        <h4 className="text-sm font-semibold text-[var(--color-text)]">DNS Verification History</h4>
-        {history.length === 0 ? (
-          <div className="rounded-md border border-[var(--color-border)] p-4 text-[var(--color-text-muted)]">
-            No DNS checks recorded yet. Click Re-check DNS or Run Full DNS Check.
-          </div>
-        ) : (
-          <div className="space-y-2 max-h-96 overflow-y-auto">
-            {history.map((h) => (
-              <div key={h.id} className="rounded-md border border-[var(--color-border)] p-3 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)]">
-                  <span>{formatShortTimestamp(h.checkedAt)}</span>
-                  <div className="flex flex-wrap gap-1">
-                    <DnsStateBadge state={h.spfStatus} prefix="SPF" />
-                    <DnsStateBadge state={h.dkimStatus} prefix="DKIM" />
-                    <DnsStateBadge state={h.dmarcStatus} prefix="DMARC" />
-                    <DnsStateBadge state={h.mxStatus} prefix="MX" />
+    <div className="space-y-6 text-xs">
+      <div className="grid gap-5 lg:grid-cols-2">
+        <div className="space-y-2">
+          <h4 className="text-sm font-semibold text-[var(--color-text)]">DNS Verification History</h4>
+          {history.length === 0 ? (
+            <div className="rounded-md border border-[var(--color-border)] p-4 text-[var(--color-text-muted)]">
+              No DNS checks recorded yet. Click Re-check DNS or Run Full DNS Check.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-96 overflow-y-auto">
+              {history.map((h) => (
+                <div key={h.id} className="rounded-md border border-[var(--color-border)] p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)]">
+                    <span>{formatShortTimestamp(h.checkedAt)}</span>
+                    <div className="flex flex-wrap gap-1">
+                      <DnsStateBadge state={h.spfStatus} prefix="SPF" />
+                      <DnsStateBadge state={h.dkimStatus} prefix="DKIM" />
+                      <DnsStateBadge state={h.dmarcStatus} prefix="DMARC" />
+                      <DnsStateBadge state={h.mxStatus} prefix="MX" />
+                    </div>
                   </div>
+                  {h.changes.length > 0 && (
+                    <ul className="list-disc pl-4 text-[11px] text-[var(--color-text)] space-y-0.5">
+                      {h.changes.map((c, idx) => (
+                        <li key={idx}>{c}</li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
-                {h.changes.length > 0 && (
-                  <ul className="list-disc pl-4 text-[11px] text-[var(--color-text)] space-y-0.5">
-                    {h.changes.map((c, idx) => (
-                      <li key={idx}>{c}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <h4 className="text-sm font-semibold text-[var(--color-text)]">Configuration Audit Log</h4>
+          {auditEvents.length === 0 ? (
+            <div className="rounded-md border border-[var(--color-border)] p-4 text-[var(--color-text-muted)]">
+              No configuration changes recorded yet.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-96 overflow-y-auto">
+              {auditEvents.map((ev) => (
+                <div key={ev.id} className="rounded-md border border-[var(--color-border)] p-3 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <Badge>{ev.action}</Badge>
+                    <span className="text-[11px] text-[var(--color-text-muted)]">
+                      {formatShortTimestamp(ev.createdAt)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--color-text-muted)]">
+                    Actor: <span className="font-mono">{ev.actorUserId}</span>
+                    {ev.actorIp ? ` • ${ev.actorIp}` : ''}
+                  </div>
+                  {Boolean(ev.afterState) && (
+                    <pre className="rounded bg-[var(--color-surface-muted)] p-1.5 font-mono text-[10px] overflow-x-auto">
+                      {JSON.stringify(ev.afterState)}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="space-y-2">
-        <h4 className="text-sm font-semibold text-[var(--color-text)]">Configuration Audit Log</h4>
-        {auditEvents.length === 0 ? (
+        <h4 className="text-sm font-semibold text-[var(--color-text)]">Automated DNS Provider Audit Log</h4>
+        {dnsAuditLogs.length === 0 ? (
           <div className="rounded-md border border-[var(--color-border)] p-4 text-[var(--color-text-muted)]">
-            No configuration changes recorded yet.
+            No automated DNS provider writes have been executed for this domain yet.
           </div>
         ) : (
-          <div className="space-y-2 max-h-96 overflow-y-auto">
-            {auditEvents.map((ev) => (
-              <div key={ev.id} className="rounded-md border border-[var(--color-border)] p-3 space-y-1">
-                <div className="flex items-center justify-between">
-                  <Badge>{ev.action}</Badge>
-                  <span className="text-[11px] text-[var(--color-text-muted)]">
-                    {formatShortTimestamp(ev.createdAt)}
-                  </span>
-                </div>
-                <div className="text-[11px] text-[var(--color-text-muted)]">
-                  Actor: <span className="font-mono">{ev.actorUserId}</span>
-                  {ev.actorIp ? ` • ${ev.actorIp}` : ''}
-                </div>
-                {Boolean(ev.afterState) && (
-                  <pre className="rounded bg-[var(--color-surface-muted)] p-1.5 font-mono text-[10px] overflow-x-auto">
-                    {JSON.stringify(ev.afterState)}
-                  </pre>
-                )}
-              </div>
-            ))}
+          <div className="overflow-x-auto rounded-md border border-[var(--color-border)]">
+            <table className="w-full text-left text-[11px]">
+              <thead className="border-b border-[var(--color-border)] bg-[var(--color-surface-muted)]/60 uppercase text-[var(--color-text-muted)]">
+                <tr>
+                  <th className="px-3 py-2">When</th>
+                  <th className="px-3 py-2">Provider</th>
+                  <th className="px-3 py-2">Action</th>
+                  <th className="px-3 py-2">Record</th>
+                  <th className="px-3 py-2">Before -&gt; After</th>
+                  <th className="px-3 py-2">Result</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--color-border)]">
+                {dnsAuditLogs.map((log) => (
+                  <tr key={log.id}>
+                    <td className="px-3 py-2 text-[var(--color-text-muted)]">
+                      {formatShortTimestamp(log.createdAt)}
+                    </td>
+                    <td className="px-3 py-2 font-mono">{log.providerId}</td>
+                    <td className="px-3 py-2">
+                      <Badge>{log.action}</Badge>
+                    </td>
+                    <td className="px-3 py-2 font-mono">
+                      {log.recordType} {log.recordHostname}
+                    </td>
+                    <td className="px-3 py-2 font-mono break-all">
+                      {log.previousValue ? (
+                        <div className="text-[var(--color-text-muted)] line-through">{log.previousValue}</div>
+                      ) : null}
+                      <div>{log.newValue ?? '-'}</div>
+                    </td>
+                    <td className="px-3 py-2">{log.providerResponseStatus ?? '-'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>

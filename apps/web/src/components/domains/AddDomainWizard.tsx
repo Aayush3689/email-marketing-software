@@ -15,6 +15,7 @@ import {
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { api, type DomainItem } from '../../lib/api.js';
+import { AutoDnsSyncPanel } from './AutoDnsSyncPanel.js';
 import {
   DnsStateBadge,
   copyToClipboard,
@@ -385,21 +386,25 @@ export function AddDomainWizard({
                 <button
                   type="button"
                   onClick={() => setSetupMethod('automatic')}
-                  className="rounded-lg border border-[var(--color-border)] p-3 text-left opacity-75"
+                  className={`rounded-lg border p-3 text-left transition ${
+                    setupMethod === 'automatic'
+                      ? 'border-[var(--color-accent)] bg-[var(--color-surface-muted)]'
+                      : 'border-[var(--color-border)] hover:border-[var(--color-border-strong)]'
+                  }`}
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-medium text-[var(--color-text)]">Automatic Provider Setup</span>
-                    <Badge tone="neutral">Coming soon</Badge>
+                    <Badge tone="brand">Tier 1 Beta</Badge>
                   </div>
                   <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                    Authorized OAuth provider publishing (Cloudflare, GoDaddy, Namecheap, Route 53).
+                    Auto-detect NS host, inspect zone, review diff &amp; apply (Cloudflare, Route 53, GoDaddy, Spaceship, Namecheap, Porkbun).
                   </p>
                 </button>
               </div>
               {setupMethod === 'automatic' ? (
                 <p className="mt-2 text-xs text-[var(--color-text-muted)]">
-                  Authorized OAuth DNS publishing is not yet enabled — continuing proceeds with manual DNS setup
-                  without ever requesting your provider password.
+                  FastConnect inspects your live nameservers and previews all proposed DNS changes safely before
+                  requesting explicit confirmation.
                 </p>
               ) : null}
             </div>
@@ -416,8 +421,43 @@ export function AddDomainWizard({
           </form>
         )}
 
+        {/* STEP 2A: Automatic Multi-Provider Setup */}
+        {step === 2 && createdDomain && setupMethod === 'automatic' && (
+          <div className="space-y-4">
+            <AutoDnsSyncPanel
+              domain={createdDomain}
+              onDnsUpdated={() => void handleVerifyRecords(true)}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-4">
+              <Button type="button" variant="ghost" onClick={() => setSetupMethod('manual')}>
+                Switch to Manual DNS Setup
+              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={verifying}
+                  onClick={() => void handleVerifyRecords(true)}
+                >
+                  <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${verifying ? 'animate-spin' : ''}`} />
+                  Verify Public DNS
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    onCompleted(createdDomain.id);
+                    handleClose(false);
+                  }}
+                >
+                  Finish Setup
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* STEP 2: Verify Ownership */}
-        {step === 2 && createdDomain && (
+        {step === 2 && createdDomain && setupMethod === 'manual' && (
           <div className="space-y-5">
             <div>
               <h4 className="text-sm font-semibold text-[var(--color-text)]">

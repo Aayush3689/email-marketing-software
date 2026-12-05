@@ -50,6 +50,15 @@ const envSchema = z.object({
   S3_SECRET_KEY: z.string().optional(),
   JWT_ACCESS_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
+  DNS_AUTO_APPLY_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  DNS_SYNC_POLL_INTERVAL_MS: z.coerce.number().int().min(5_000).max(3_600_000).default(60_000),
+  DNS_DRIFT_CHECK_INTERVAL_MS: z.coerce.number().int().min(60_000).max(86_400_000).default(3_600_000),
+  DNS_CREDENTIALS_KEK_HEX: z.string().optional(),
+  CLOUDFLARE_OAUTH_CLIENT_ID: z.string().optional(),
+  CLOUDFLARE_OAUTH_CLIENT_SECRET: z.string().optional(),
 });
 
 export type ApiConfig = z.infer<typeof envSchema>;

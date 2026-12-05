@@ -619,3 +619,200 @@ export interface SenderIdentityItem {
   createdAt: string;
   updatedAt: string;
 }
+
+export type DnsProviderImplementationStatus = 'supported' | 'beta' | 'planned' | 'unsupported';
+export type DnsProviderCategory = 'edge_cdn' | 'cloud' | 'registrar' | 'managed_dns' | 'platform';
+export type DnsProviderAuthType =
+  | 'oauth'
+  | 'scoped_token'
+  | 'api_key_secret'
+  | 'iam_role'
+  | 'domain_connect';
+
+export interface DnsProviderCapabilities {
+  supportsZoneListing: boolean;
+  supportsRecordList: boolean;
+  supportsTxtCreate: boolean;
+  supportsTxtUpdate: boolean;
+  supportsMxManage: boolean;
+  supportsCnameAAaaa: boolean;
+  supportsOAuth: boolean;
+  supportsBulkUpdates: boolean;
+  supportsChangeStatusPolling: boolean;
+  supportsProxyControl: boolean;
+  supportsDomainConnect: boolean;
+  requiresIpWhitelisting?: boolean;
+  fullZoneReplacementWarning?: boolean;
+}
+
+export interface DnsProviderCredentialField {
+  key: string;
+  label: string;
+  inputType: 'text' | 'password';
+  required: boolean;
+  placeholder: string;
+  helpText?: string;
+}
+
+export interface DnsProviderRegistryEntry {
+  providerId: string;
+  displayName: string;
+  tier: 1 | 2 | 3;
+  category: DnsProviderCategory;
+  authenticationType: DnsProviderAuthType;
+  supportedAuthTypes: DnsProviderAuthType[];
+  supportedCapabilities: DnsProviderCapabilities;
+  documentationUrl: string;
+  connectionInstructions: string[];
+  limitations: string[];
+  implementationStatus: DnsProviderImplementationStatus;
+  availabilityStatus: 'available' | 'sandbox_required' | 'coming_soon' | 'unsupported';
+  credentialFields: DnsProviderCredentialField[];
+  nameserverPatterns: string[];
+}
+
+export interface DnsProviderConnectionSummary {
+  id: string;
+  organizationId: string;
+  providerId: string;
+  displayName: string;
+  label: string;
+  authType: DnsProviderAuthType;
+  environment: 'sandbox' | 'production';
+  status: 'active' | 'expired' | 'revoked' | 'error';
+  credentialFingerprint: string;
+  metadata?: Record<string, string>;
+  lastValidatedAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DnsProviderZone {
+  zoneId: string;
+  zoneName: string;
+  providerId: string;
+  status?: string;
+  nameservers?: string[];
+}
+
+export type DnsChangePlanAction = 'create' | 'update' | 'no_change' | 'skip' | 'manual_required';
+
+export interface DnsChangePlanItem {
+  recordId: string;
+  recordType: 'TXT' | 'MX' | 'CNAME' | 'A' | 'AAAA';
+  hostname: string;
+  relativeHost: string;
+  currentValue: string | null;
+  proposedValue: string;
+  priority?: number;
+  ttl: number;
+  proxied?: boolean;
+  action: DnsChangePlanAction;
+  reason: string;
+  safetyNote?: string;
+  existingRecordId?: string;
+}
+
+export interface DnsChangePlan {
+  domainId: string;
+  domainName: string;
+  providerId: string;
+  zoneId: string;
+  zoneName: string;
+  generatedAt: string;
+  autoApplyAllowed: boolean;
+  autoApplyBlockedReason?: string;
+  items: DnsChangePlanItem[];
+}
+
+export interface DnsProviderDetectionResult {
+  domainName: string;
+  authoritativeNameservers: string[];
+  detectedProviderId: string | null;
+  detectedProviderName: string | null;
+  confidence: 'high' | 'medium' | 'low' | 'unknown';
+  registrarHint: string | null;
+  distinctionNote: string;
+  domainConnectSupported: boolean;
+  domainConnectDiscoveryUrl?: string | null;
+}
+
+export type DnsOperationStatus =
+  | 'planned'
+  | 'approved'
+  | 'applying'
+  | 'waiting_propagation'
+  | 'verified'
+  | 'partial_failure'
+  | 'failed'
+  | 'manual_required';
+
+export interface DnsChangeOperationRecord {
+  id: string;
+  organizationId: string;
+  domainId: string;
+  connectionId: string | null;
+  providerId: string;
+  zoneId: string;
+  zoneName: string;
+  status: DnsOperationStatus;
+  plan: DnsChangePlan;
+  providerChangeId?: string | null;
+  executionResults?: Array<{
+    recordId: string;
+    action: DnsChangePlanAction;
+    status: 'applied' | 'skipped' | 'failed';
+    message?: string;
+  }>;
+  verificationStatus?: string | null;
+  verificationAttempts: number;
+  errorMessage?: string | null;
+  approvedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DnsDriftItem {
+  recordId: string;
+  recordType: string;
+  hostname: string;
+  expectedValue: string;
+  observedValue: string | null;
+  driftType: 'missing' | 'modified_externally' | 'conflict';
+  message: string;
+}
+
+export interface DnsBindingSummary {
+  domainId: string;
+  connectionId: string | null;
+  providerId: string | null;
+  zoneId: string | null;
+  zoneName: string | null;
+  detectedProviderId: string | null;
+  detectedNameservers: string[];
+  registrarHint: string | null;
+  detectionConfidence: 'high' | 'medium' | 'low' | 'unknown';
+  autoSyncEnabled: boolean;
+  driftStatus: 'clean' | 'drifted' | 'ignored' | 'error';
+  driftItems: DnsDriftItem[];
+  lastSyncedAt: string | null;
+  lastDriftCheckedAt: string | null;
+}
+
+export interface DnsOperationAuditItem {
+  id: string;
+  operationId: string | null;
+  providerId: string;
+  zoneId: string;
+  actorUserId: string | null;
+  recordType: string;
+  recordHostname: string;
+  action: string;
+  previousValue: string | null;
+  newValue: string | null;
+  providerResponseStatus: string | null;
+  verificationResult: string | null;
+  createdAt: string;
+}
