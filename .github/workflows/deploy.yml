@@ -50,7 +50,7 @@ jobs:
           TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag }}
           ROLLBACK_TAG: ${{ github.event.inputs.rollback_to_tag }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
           REPO_OWNER: ${{ github.repository_owner }}
         run: |

@@ -71,6 +71,10 @@ jobs:
     name: Build, Scan & Publish Immutable Images
     needs: [typescript, rust, migrations]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -89,18 +93,21 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Build Docker images
+        env:
+          OCI_SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          OCI_REVISION: ${{ github.sha }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           IMAGE_PREFIX="${{ steps.meta.outputs.image_prefix }}"
-          docker build -f infrastructure/docker/Dockerfile.node -t "${IMAGE_PREFIX}-node:${TAG}" .
-          docker build -f infrastructure/docker/Dockerfile.frontend --build-arg WORKSPACE=@mail/web --build-arg APP_DIR=apps/web -t "${IMAGE_PREFIX}-web:${TAG}" .
-          docker build -f infrastructure/docker/Dockerfile.frontend --build-arg WORKSPACE=@mail/webmail --build-arg APP_DIR=apps/mail -t "${IMAGE_PREFIX}-mail:${TAG}" .
-          docker build -f infrastructure/docker/Dockerfile.frontend --build-arg WORKSPACE=@mail/admin --build-arg APP_DIR=apps/admin -t "${IMAGE_PREFIX}-admin:${TAG}" .
-          docker build -f infrastructure/dovecot/Dockerfile -t "${IMAGE_PREFIX}-dovecot:${TAG}" infrastructure/dovecot
-          docker build -f infrastructure/docker/Dockerfile.mail-engine -t "${IMAGE_PREFIX}-mta:${TAG}" .
+          docker build --label "org.opencontainers.image.source=${OCI_SOURCE}" --label "org.opencontainers.image.revision=${OCI_REVISION}" -f infrastructure/docker/Dockerfile.node -t "${IMAGE_PREFIX}-node:${TAG}" .
+          docker build --label "org.opencontainers.image.source=${OCI_SOURCE}" --label "org.opencontainers.image.revision=${OCI_REVISION}" -f infrastructure/docker/Dockerfile.frontend --build-arg WORKSPACE=@mail/web --build-arg APP_DIR=apps/web -t "${IMAGE_PREFIX}-web:${TAG}" .
+          docker build --label "org.opencontainers.image.source=${OCI_SOURCE}" --label "org.opencontainers.image.revision=${OCI_REVISION}" -f infrastructure/docker/Dockerfile.frontend --build-arg WORKSPACE=@mail/webmail --build-arg APP_DIR=apps/mail -t "${IMAGE_PREFIX}-mail:${TAG}" .
+          docker build --label "org.opencontainers.image.source=${OCI_SOURCE}" --label "org.opencontainers.image.revision=${OCI_REVISION}" -f infrastructure/docker/Dockerfile.frontend --build-arg WORKSPACE=@mail/admin --build-arg APP_DIR=apps/admin -t "${IMAGE_PREFIX}-admin:${TAG}" .
+          docker build --label "org.opencontainers.image.source=${OCI_SOURCE}" --label "org.opencontainers.image.revision=${OCI_REVISION}" -f infrastructure/dovecot/Dockerfile -t "${IMAGE_PREFIX}-dovecot:${TAG}" infrastructure/dovecot
+          docker build --label "org.opencontainers.image.source=${OCI_SOURCE}" --label "org.opencontainers.image.revision=${OCI_REVISION}" -f infrastructure/docker/Dockerfile.mail-engine -t "${IMAGE_PREFIX}-mta:${TAG}" .
 
       - name: Cache Trivy vulnerability database
         uses: actions/cache@v4
@@ -297,8 +304,13 @@ jobs:
       - name: Push immutable SHA-tagged images
         if: github.event_name == 'push'
         run: |
+          set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
           IMAGE_PREFIX="${{ steps.meta.outputs.image_prefix }}"
           for suffix in node web mail admin dovecot mta; do
-            docker push "${IMAGE_PREFIX}-${suffix}:${TAG}"
+            echo "=== Pushing ${IMAGE_PREFIX}-${suffix}:${TAG} ==="
+            if ! docker push "${IMAGE_PREFIX}-${suffix}:${TAG}"; then
+              echo "::error::Failed pushing ${IMAGE_PREFIX}-${suffix}:${TAG} to GHCR (denied). Ensure this repository has Write access under GitHub Package Settings -> Manage Actions access, or set a GHCR_TOKEN secret (classic PAT with write:packages)."
+              exit 1
+            fi
           done
