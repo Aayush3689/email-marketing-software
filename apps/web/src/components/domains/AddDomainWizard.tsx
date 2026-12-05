@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Copy,
   Globe,
+  Inbox,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -20,8 +21,10 @@ import {
   relativeDnsHost,
   truncateDnsValue,
 } from './DomainStatusBadge.js';
+import { filterWizardDnsRecords } from './domainUiHelpers.js';
 
 type WizardStep = 1 | 2 | 3 | 4 | 5;
+type UsageMode = 'outbound_only' | 'inbound_only' | 'both';
 type ProviderId = 'cloudflare' | 'godaddy' | 'namecheap' | 'route53' | 'hostinger' | 'generic';
 
 const PROVIDERS: Array<{ id: ProviderId; label: string; steps: string[] }> = [
@@ -31,7 +34,7 @@ const PROVIDERS: Array<{ id: ProviderId; label: string; steps: string[] }> = [
     steps: [
       'Open your Cloudflare dashboard and select your domain.',
       'Go to DNS → Records and click Add record.',
-      'Select TXT as the record type and enter @ for Name.',
+      'Select TXT as the record type and enter the host label shown below.',
       'Paste the verification token into Content and keep Proxy off (DNS only).',
       'Set TTL to Auto and click Save.',
       'Return here and click Check Ownership.',
@@ -43,9 +46,9 @@ const PROVIDERS: Array<{ id: ProviderId; label: string; steps: string[] }> = [
     steps: [
       'Log in to GoDaddy and open Domain Portfolio → DNS.',
       'Click Add New Record and select Type: TXT.',
-      'Enter @ in the Name / Host field.',
+      'Enter the host prefix (e.g. _mailplat-verify) in the Name / Host field.',
       'Paste the verification token into Value.',
-      'Leave TTL at the default (1/2 hour or 1 hour) and click Save.',
+      'Leave TTL at the default and click Save.',
       'Return here and click Check Ownership.',
     ],
   },
@@ -55,7 +58,7 @@ const PROVIDERS: Array<{ id: ProviderId; label: string; steps: string[] }> = [
     steps: [
       'Open Domain List → Manage → Advanced DNS.',
       'Click Add New Record and choose TXT Record.',
-      'Set Host to @.',
+      'Set Host to the prefix shown below.',
       'Paste the verification token into Value and click the checkmark to save.',
       'Wait 2-5 minutes for DNS propagation.',
       'Return here and click Check Ownership.',
@@ -67,7 +70,7 @@ const PROVIDERS: Array<{ id: ProviderId; label: string; steps: string[] }> = [
     steps: [
       'Open Route 53 → Hosted Zones and pick your domain.',
       'Click Create record → Simple routing.',
-      'Leave Record name blank (for the root domain @) and choose TXT.',
+      'Enter the host prefix shown below and choose TXT.',
       'Paste the verification token enclosed in quotes into Value.',
       'Keep TTL at 300 and click Create records.',
       'Return here and click Check Ownership.',
@@ -79,7 +82,7 @@ const PROVIDERS: Array<{ id: ProviderId; label: string; steps: string[] }> = [
     steps: [
       'Open Domains → Manage → DNS / Nameservers.',
       'Scroll to Manage DNS records and pick Type: TXT.',
-      'Set Name to @ and paste the verification token into TXT value.',
+      'Set Name to the host prefix shown below and paste the verification token into TXT value.',
       'Leave TTL default and click Add Record.',
       'Wait a few minutes for propagation.',
       'Return here and click Check Ownership.',
@@ -89,15 +92,17 @@ const PROVIDERS: Array<{ id: ProviderId; label: string; steps: string[] }> = [
     id: 'generic',
     label: 'Other DNS Provider',
     steps: [
-      'Sign in to your domain registrar or DNS host.',
+      'Sign in to your domain registrar or authoritative DNS host.',
       'Locate DNS Zone Editor / Manage DNS Records.',
-      'Create a new TXT record at the root host (@).',
+      'Create a new TXT record using the host shown below.',
       'Paste the verification token into the Value field.',
       'Save the record and allow a few minutes for propagation.',
       'Return here and click Check Ownership.',
     ],
   },
 ];
+
+export { filterWizardDnsRecords };
 
 export function AddDomainWizard({
   open,
@@ -112,7 +117,7 @@ export function AddDomainWizard({
 }) {
   const [step, setStep] = useState<WizardStep>(1);
   const [domainName, setDomainName] = useState('');
-  const [usageMode, setUsageMode] = useState<'sending_only' | 'sending_and_hosting'>('sending_only');
+  const [usageMode, setUsageMode] = useState<UsageMode>('outbound_only');
   const [setupMethod, setSetupMethod] = useState<'manual' | 'automatic'>('manual');
   const [provider, setProvider] = useState<ProviderId>('cloudflare');
 
@@ -121,6 +126,7 @@ export function AddDomainWizard({
   const [onboardingProviders, setOnboardingProviders] = useState<DnsOnboardingProviderCapability[]>([]);
   const [diagnostics, setDiagnostics] = useState<DnsRecordEvaluation[]>([]);
   const [verified, setVerified] = useState(false);
+  const [ownershipPassed, setOwnershipPassed] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -129,13 +135,14 @@ export function AddDomainWizard({
   function resetWizard() {
     setStep(1);
     setDomainName('');
-    setUsageMode('sending_only');
+    setUsageMode('outbound_only');
     setSetupMethod('manual');
     setCreatedDomain(null);
     setDnsRecords([]);
     setOnboardingProviders([]);
     setDiagnostics([]);
     setVerified(false);
+    setOwnershipPassed(false);
   }
 
   function handleClose(nextOpen: boolean) {
@@ -161,19 +168,46 @@ export function AddDomainWizard({
 
     setSubmitting(true);
     try {
+      const sendingEnabled = usageMode === 'outbound_only' || usageMode === 'both';
+      const hostingEnabled = usageMode === 'inbound_only' || usageMode === 'both';
       const res = await api.createDomain({
         domainName: cleaned,
-        sendingEnabled: true,
-        hostingEnabled: usageMode === 'sending_and_hosting',
+        sendingEnabled,
+        hostingEnabled,
       });
       setCreatedDomain(res.domain);
       setDnsRecords(res.dnsRecords ?? []);
       setOnboardingProviders(res.onboardingProviders ?? []);
+      setOwnershipPassed(Boolean(res.domain.ownershipVerifiedAt));
       setStep(2);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Unable to register domain');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleCheckOwnership() {
+    if (!createdDomain) return;
+    setVerifying(true);
+    try {
+      const res = await api.verifyDomain(createdDomain.id, true);
+      setCreatedDomain(res.domain);
+      if (res.dnsRecords) setDnsRecords(res.dnsRecords);
+      if (res.diagnostics) setDiagnostics(res.diagnostics.records);
+      const matched = Boolean(res.ownershipMatched || res.domain.ownershipVerifiedAt);
+      setOwnershipPassed(matched);
+      setVerified(Boolean(res.verified));
+      if (matched) {
+        toast.success('Domain ownership verified.');
+        setStep(3);
+      } else {
+        toast.info('Ownership TXT record is not visible yet. Allow a few minutes and try again.');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Ownership verification check failed');
+    } finally {
+      setVerifying(false);
     }
   }
 
@@ -185,6 +219,7 @@ export function AddDomainWizard({
       setCreatedDomain(res.domain);
       if (res.dnsRecords) setDnsRecords(res.dnsRecords);
       if (res.diagnostics) setDiagnostics(res.diagnostics.records);
+      setOwnershipPassed(Boolean(res.ownershipMatched || res.domain.ownershipVerifiedAt));
       setVerified(Boolean(res.verified));
       if (res.verified && advanceIfComplete) {
         setStep(5);
@@ -198,12 +233,14 @@ export function AddDomainWizard({
     }
   }
 
-  const requiredDnsRecords = dnsRecords.filter(
-    (r) =>
-      r.managedBy !== 'platform' &&
-      (r.requirementTier ?? 'required') === 'required' &&
-      r.section !== 'ownership',
-  );
+  const step3Records = filterWizardDnsRecords(dnsRecords, {
+    includeRecommended: true,
+    includeOwnership: false,
+  });
+  const step4Records = filterWizardDnsRecords(dnsRecords, {
+    includeRecommended: true,
+    includeOwnership: true,
+  });
 
   const ownershipRecord = dnsRecords.find((r) => r.section === 'ownership');
   const activeProvider = PROVIDERS.find((p) => p.id === provider) ?? PROVIDERS[0]!;
@@ -213,7 +250,7 @@ export function AddDomainWizard({
     <AppDialog
       open={open}
       onOpenChange={handleClose}
-      title={createdDomain ? `Set up ${domainLabel}` : 'Add Sending Domain'}
+      title={createdDomain ? `Set up ${domainLabel}` : 'Add Domain'}
       maxWidthClass="max-w-3xl"
     >
       <div className="space-y-6">
@@ -248,19 +285,19 @@ export function AddDomainWizard({
           })}
         </ol>
 
-        {/* STEP 1: Domain & Setup Mode */}
+        {/* STEP 1: Domain & Usage */}
         {step === 1 && (
           <form onSubmit={handleCreateDomain} className="space-y-5">
             <div>
               <label className="block text-sm font-medium text-[var(--color-text)]">
-                Sending domain name
+                Domain name
               </label>
               <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
-                Enter the domain you want subscribers to see in your From email addresses (e.g. yourbrand.com).
+                Enter your root or subdomain (e.g. yourbrand.com) without http:// or trailing paths.
               </p>
               <Input
                 className="mt-2"
-                placeholder="yourbrand.com"
+                placeholder="example.com"
                 value={domainName}
                 onChange={(e) => setDomainName(e.target.value)}
                 autoFocus
@@ -269,40 +306,55 @@ export function AddDomainWizard({
 
             <div>
               <label className="block text-sm font-medium text-[var(--color-text)]">
-                How will you use this domain?
+                Usage
               </label>
-              <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 <button
                   type="button"
-                  onClick={() => setUsageMode('sending_only')}
+                  onClick={() => setUsageMode('outbound_only')}
                   className={`rounded-lg border p-3 text-left transition ${
-                    usageMode === 'sending_only'
+                    usageMode === 'outbound_only'
                       ? 'border-[var(--color-accent)] bg-[var(--color-surface-muted)]'
                       : 'border-[var(--color-border)] hover:border-[var(--color-border-strong)]'
                   }`}
                 >
                   <div className="text-sm font-medium text-[var(--color-text)]">
-                    Send marketing &amp; transactional mail
+                    Outbound Email Sending
                   </div>
                   <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                    Recommended if your inbound inbox stays with Google Workspace, Microsoft 365, or GoDaddy.
-                    Requires only Ownership, SPF &amp; DKIM.
+                    Send broadcasts and transactional emails while keeping your current inbox provider untouched.
                   </p>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setUsageMode('sending_and_hosting')}
+                  onClick={() => setUsageMode('inbound_only')}
                   className={`rounded-lg border p-3 text-left transition ${
-                    usageMode === 'sending_and_hosting'
+                    usageMode === 'inbound_only'
                       ? 'border-[var(--color-accent)] bg-[var(--color-surface-muted)]'
                       : 'border-[var(--color-border)] hover:border-[var(--color-border-strong)]'
                   }`}
                 >
                   <div className="text-sm font-medium text-[var(--color-text)]">
-                    Send &amp; receive hosted mailboxes
+                    Inbound Email Hosting
                   </div>
                   <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                    Also routes incoming mail for FastConnect webmail mailboxes by adding our MX record.
+                    Route incoming mail into FastConnect webmail mailboxes using our MX records.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUsageMode('both')}
+                  className={`rounded-lg border p-3 text-left transition ${
+                    usageMode === 'both'
+                      ? 'border-[var(--color-accent)] bg-[var(--color-surface-muted)]'
+                      : 'border-[var(--color-border)] hover:border-[var(--color-border-strong)]'
+                  }`}
+                >
+                  <div className="text-sm font-medium text-[var(--color-text)]">
+                    Both
+                  </div>
+                  <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                    Send authenticated outbound campaigns and host inbound team mailboxes on the same domain.
                   </p>
                 </button>
               </div>
@@ -327,7 +379,7 @@ export function AddDomainWizard({
                     <Badge tone="success">Available</Badge>
                   </div>
                   <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                    Copy exact DNS records and follow step-by-step instructions for your registrar.
+                    Copy dynamically generated records and paste them into any DNS provider.
                   </p>
                 </button>
                 <button
@@ -340,14 +392,14 @@ export function AddDomainWizard({
                     <Badge tone="neutral">Coming soon</Badge>
                   </div>
                   <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                    Direct API/OAuth DNS publishing (Cloudflare, GoDaddy, Namecheap, Route 53) is in roadmap.
+                    Authorized OAuth provider publishing (Cloudflare, GoDaddy, Namecheap, Route 53).
                   </p>
                 </button>
               </div>
               {setupMethod === 'automatic' ? (
                 <p className="mt-2 text-xs text-[var(--color-text-muted)]">
-                  Automatic DNS publishing is not yet connected for OAuth providers — continuing will generate
-                  manual records you can paste in 2 minutes.
+                  Authorized OAuth DNS publishing is not yet enabled — continuing proceeds with manual DNS setup
+                  without ever requesting your provider password.
                 </p>
               ) : null}
             </div>
@@ -357,7 +409,7 @@ export function AddDomainWizard({
                 Cancel
               </Button>
               <Button type="submit" disabled={submitting}>
-                {submitting ? 'Creating...' : 'Next'}
+                {submitting ? 'Creating...' : 'Continue'}
                 <ArrowRight className="ml-1.5 h-4 w-4" />
               </Button>
             </div>
@@ -372,12 +424,12 @@ export function AddDomainWizard({
                 Verify you own {domainLabel}
               </h4>
               <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                Add this single TXT record to your DNS host. Choose your DNS provider below for exact steps.
+                Add this TXT record to your domain&apos;s DNS settings to prove that you own this domain.
               </p>
             </div>
 
             <Card className="p-4 space-y-3">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-[80px_130px_minmax(0,1fr)_auto] items-center text-xs">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-[80px_160px_minmax(0,1fr)_auto] items-center text-xs">
                 <div>
                   <span className="block text-[11px] text-[var(--color-text-muted)]">Type</span>
                   <span className="font-mono font-semibold text-[var(--color-text)]">TXT</span>
@@ -385,8 +437,9 @@ export function AddDomainWizard({
                 <div>
                   <span className="block text-[11px] text-[var(--color-text-muted)]">Host / Name</span>
                   <div className="flex items-center gap-1.5">
-                    <span className="font-mono text-[var(--color-text)]">
-                      {ownershipRecord ? relativeDnsHost(ownershipRecord.host, domainLabel) : '@'}
+                    <span className="font-mono text-[var(--color-text)] truncate">
+                      {ownershipRecord?.relativeHost ||
+                        (ownershipRecord ? relativeDnsHost(ownershipRecord.host, domainLabel) : '_mailplat-verify')}
                     </span>
                     <button
                       type="button"
@@ -394,13 +447,20 @@ export function AddDomainWizard({
                         handleCopy(
                           'own-host',
                           'Host',
-                          ownershipRecord ? relativeDnsHost(ownershipRecord.host, domainLabel) : '@',
+                          ownershipRecord?.relativeHost ||
+                            (ownershipRecord
+                              ? relativeDnsHost(ownershipRecord.host, domainLabel)
+                              : '_mailplat-verify'),
                         )
                       }
                       className="text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
                       aria-label="Copy host"
                     >
-                      {copiedId === 'own-host' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedId === 'own-host' ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -416,7 +476,11 @@ export function AddDomainWizard({
                   variant="secondary"
                   onClick={() => handleCopy('own-val', 'Verification TXT value', createdDomain.verificationToken)}
                 >
-                  {copiedId === 'own-val' ? <Check className="mr-1 h-3.5 w-3.5" /> : <Copy className="mr-1 h-3.5 w-3.5" />}
+                  {copiedId === 'own-val' ? (
+                    <Check className="mr-1 h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="mr-1 h-3.5 w-3.5" />
+                  )}
                   Copy value
                 </Button>
               </div>
@@ -455,7 +519,7 @@ export function AddDomainWizard({
               </Card>
             </div>
 
-            <div className="flex items-center justify-between border-t border-[var(--color-border)] pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-4">
               <Button type="button" variant="ghost" onClick={() => setStep(1)}>
                 <ArrowLeft className="mr-1.5 h-4 w-4" />
                 Back
@@ -463,14 +527,18 @@ export function AddDomainWizard({
               <div className="flex items-center gap-2">
                 <Button
                   type="button"
-                  variant="secondary"
-                  onClick={() => void handleVerifyRecords(false)}
+                  variant={ownershipPassed ? 'secondary' : 'primary'}
+                  onClick={() => void handleCheckOwnership()}
                   disabled={verifying}
                 >
                   <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${verifying ? 'animate-spin' : ''}`} />
-                  Check Ownership
+                  {ownershipPassed ? 'Ownership Verified' : verifying ? 'Checking...' : 'Check Ownership'}
                 </Button>
-                <Button type="button" onClick={() => setStep(3)}>
+                <Button
+                  type="button"
+                  variant={ownershipPassed ? 'primary' : 'secondary'}
+                  onClick={() => setStep(3)}
+                >
                   Continue to DNS Setup
                   <ArrowRight className="ml-1.5 h-4 w-4" />
                 </Button>
@@ -479,35 +547,45 @@ export function AddDomainWizard({
           </div>
         )}
 
-        {/* STEP 3: Required DNS Setup */}
+        {/* STEP 3: Required & Recommended DNS Setup */}
         {step === 3 && createdDomain && (
           <div className="space-y-5">
             <div>
               <h4 className="text-sm font-semibold text-[var(--color-text)]">
-                Required DNS records for {domainLabel}
+                Configure DNS records for {domainLabel}
               </h4>
               <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                Add only these required records in {activeProvider.label}. Platform-managed records and optional extras
-                are hidden here so you can finish setup quickly.
+                Add these backend-generated records in {activeProvider.label}. Only records needed for your selected
+                configuration are shown.
               </p>
             </div>
 
-            <div className="space-y-2.5">
-              {requiredDnsRecords.map((rec) => {
+            <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+              {step3Records.map((rec) => {
                 const hostShort = rec.relativeHost || relativeDnsHost(rec.host, domainLabel);
+                const isRecommended = rec.requirementTier === 'recommended';
                 return (
                   <Card key={rec.id} className="p-3.5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge tone="neutral">{rec.type}</Badge>
                           <span className="text-xs font-semibold text-[var(--color-text)]">
                             Host: <code className="font-mono">{hostShort}</code>
                           </span>
-                          <span className="text-[11px] text-[var(--color-text-muted)]">
-                            {rec.purpose}
-                          </span>
+                          <Badge tone={isRecommended ? 'brand' : 'warning'}>
+                            {isRecommended ? 'Recommended' : 'Required'}
+                          </Badge>
+                          {rec.priority !== undefined ? (
+                            <span className="text-[11px] font-mono text-[var(--color-text-muted)]">
+                              Priority {rec.priority}
+                            </span>
+                          ) : null}
                         </div>
+                        <p className="text-xs text-[var(--color-text-muted)]">{rec.purpose}</p>
+                        {rec.whyNeeded ? (
+                          <p className="text-[11px] text-[var(--color-text-muted)]">{rec.whyNeeded}</p>
+                        ) : null}
                         <div className="rounded border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--color-text)] break-all">
                           {truncateDnsValue(rec.value, 96)}
                         </div>
@@ -559,16 +637,16 @@ export function AddDomainWizard({
           </div>
         )}
 
-        {/* STEP 4: Verify */}
+        {/* STEP 4: Verify Records */}
         {step === 4 && createdDomain && (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h4 className="text-sm font-semibold text-[var(--color-text)]">
-                  Verify DNS propagation for {domainLabel}
+                  Verify DNS records for {domainLabel}
                 </h4>
                 <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                  Click Verify DNS Records below. Propagation usually finishes in 2-15 minutes.
+                  Click Verify DNS Records below. Propagation usually takes 2-15 minutes.
                 </p>
               </div>
               <Button type="button" onClick={() => void handleVerifyRecords(true)} disabled={verifying}>
@@ -577,33 +655,39 @@ export function AddDomainWizard({
               </Button>
             </div>
 
-            <div className="space-y-2">
-              {dnsRecords
-                .filter((r) => r.managedBy !== 'platform' && (r.requirementTier ?? 'required') === 'required')
-                .map((rec) => {
-                  const diag = diagnostics.find((d) => d.id === rec.id);
-                  return (
-                    <div
-                      key={rec.id}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] px-3.5 py-2.5 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 font-medium text-[var(--color-text)]">
-                          <span className="font-mono">{rec.type}</span>
-                          <span className="font-mono text-[var(--color-text-muted)]">
-                            {rec.relativeHost || relativeDnsHost(rec.host, domainLabel)}
-                          </span>
-                        </div>
-                        {diag?.error ? (
-                          <p className="mt-0.5 text-[var(--color-text-muted)]">{diag.error}</p>
-                        ) : diag?.recommendedAction ? (
-                          <p className="mt-0.5 text-[var(--color-text-muted)]">{diag.recommendedAction}</p>
-                        ) : null}
+            <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+              {step4Records.map((rec) => {
+                const diag = diagnostics.find((d) => d.id === rec.id);
+                return (
+                  <div
+                    key={rec.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 font-medium text-[var(--color-text)]">
+                        <span className="font-mono">{rec.type}</span>
+                        <span className="font-mono text-[var(--color-text-muted)]">
+                          {rec.relativeHost || relativeDnsHost(rec.host, domainLabel)}
+                        </span>
+                        <span className="text-[11px] font-normal text-[var(--color-text-muted)]">
+                          — {rec.purpose}
+                        </span>
                       </div>
-                      <DnsStateBadge state={diag?.status ?? 'unchecked'} checking={verifying} />
+                      {diag && diag.status !== 'pass' && (diag.error || diag.recommendedAction) ? (
+                        <p className="mt-1 text-[var(--color-text-muted)]">
+                          {diag.error ?? diag.recommendedAction}
+                        </p>
+                      ) : null}
+                      {diag?.mergeSuggestion ? (
+                        <div className="mt-1 rounded border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-2 py-1 font-mono text-[11px] text-[var(--color-text)] break-all">
+                          Suggested merged SPF: {diag.mergeSuggestion}
+                        </div>
+                      ) : null}
                     </div>
-                  );
-                })}
+                    <DnsStateBadge state={diag?.status ?? 'unchecked'} checking={verifying} />
+                  </div>
+                );
+              })}
             </div>
 
             <div className="flex items-center justify-between border-t border-[var(--color-border)] pt-4">
@@ -633,12 +717,15 @@ export function AddDomainWizard({
             </div>
             <div>
               <h4 className="text-lg font-semibold text-[var(--color-text)]">
-                Your sending domain is ready.
+                {createdDomain.sendingEnabled
+                  ? 'Your sending domain is ready.'
+                  : 'Your inbound domain is ready.'}
               </h4>
               <p className="mx-auto mt-1 max-w-md text-xs text-[var(--color-text-muted)]">
-                <span className="font-medium text-[var(--color-text)]">{domainLabel}</span> is verified and ready
-                for authenticated sending. Create an authorized From address in Sender Identities to start sending
-                broadcasts.
+                <span className="font-medium text-[var(--color-text)]">{domainLabel}</span> passed verification.
+                {createdDomain.sendingEnabled
+                  ? ' Configure an authorized From address in Sender Identities to start sending broadcasts.'
+                  : ' Inbound MX routing is active for hosted mailboxes.'}
               </p>
             </div>
 
@@ -648,16 +735,39 @@ export function AddDomainWizard({
                 <div className="mt-1 font-medium text-[var(--color-text)]">Ownership</div>
                 <div className="text-[11px] text-[var(--color-text-muted)]">Verified</div>
               </div>
-              <div className="rounded-md border border-[var(--color-border)] p-2.5">
-                <ShieldCheck className="mx-auto h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                <div className="mt-1 font-medium text-[var(--color-text)]">SPF &amp; DKIM</div>
-                <div className="text-[11px] text-[var(--color-text-muted)]">Aligned</div>
-              </div>
-              <div className="rounded-md border border-[var(--color-border)] p-2.5">
-                <Sparkles className="mx-auto h-4 w-4 text-[var(--color-text-muted)]" />
-                <div className="mt-1 font-medium text-[var(--color-text)]">DMARC</div>
-                <div className="text-[11px] text-[var(--color-text-muted)]">Monitored</div>
-              </div>
+              {createdDomain.sendingEnabled ? (
+                <>
+                  <div className="rounded-md border border-[var(--color-border)] p-2.5">
+                    <ShieldCheck className="mx-auto h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    <div className="mt-1 font-medium text-[var(--color-text)]">SPF &amp; DKIM</div>
+                    <div className="text-[11px] text-[var(--color-text-muted)]">Verified</div>
+                  </div>
+                  <div className="rounded-md border border-[var(--color-border)] p-2.5">
+                    <Sparkles className="mx-auto h-4 w-4 text-[var(--color-text-muted)]" />
+                    <div className="mt-1 font-medium text-[var(--color-text)]">DMARC</div>
+                    <div className="text-[11px] text-[var(--color-text-muted)]">
+                      {createdDomain.dmarcStatus === 'pass'
+                        ? 'Enforced'
+                        : createdDomain.dmarcStatus === 'warn'
+                          ? 'Monitoring'
+                          : 'Optional'}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="rounded-md border border-[var(--color-border)] p-2.5">
+                    <Inbox className="mx-auto h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    <div className="mt-1 font-medium text-[var(--color-text)]">Inbound MX</div>
+                    <div className="text-[11px] text-[var(--color-text-muted)]">Verified</div>
+                  </div>
+                  <div className="rounded-md border border-[var(--color-border)] p-2.5">
+                    <ShieldCheck className="mx-auto h-4 w-4 text-[var(--color-text-muted)]" />
+                    <div className="mt-1 font-medium text-[var(--color-text)]">Outbound</div>
+                    <div className="text-[11px] text-[var(--color-text-muted)]">Disabled</div>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-3 border-t border-[var(--color-border)] pt-4">
@@ -671,18 +781,20 @@ export function AddDomainWizard({
               >
                 Open Domain Workspace
               </Button>
-              <Button
-                type="button"
-                onClick={() => {
-                  const dom = createdDomain;
-                  onCompleted(dom.id);
-                  handleClose(false);
-                  onContinueToSenderIdentities?.(dom);
-                }}
-              >
-                Continue to Sender Identities
-                <ArrowRight className="ml-1.5 h-4 w-4" />
-              </Button>
+              {createdDomain.sendingEnabled ? (
+                <Button
+                  type="button"
+                  onClick={() => {
+                    const dom = createdDomain;
+                    onCompleted(dom.id);
+                    handleClose(false);
+                    onContinueToSenderIdentities?.(dom);
+                  }}
+                >
+                  Continue to Sender Identities
+                  <ArrowRight className="ml-1.5 h-4 w-4" />
+                </Button>
+              ) : null}
             </div>
           </div>
         )}

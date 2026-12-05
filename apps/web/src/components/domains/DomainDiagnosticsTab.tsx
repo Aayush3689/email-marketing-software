@@ -16,13 +16,13 @@ function formatManagedBy(managedBy: string | undefined): string {
 
 function formatTier(tier: string | undefined): string {
   switch (tier) {
-    case 'required':
-      return 'Required';
+    case 'mandatory':
+      return 'Mandatory';
     case 'recommended':
       return 'Recommended';
     case 'optional':
       return 'Optional';
-    case 'platform_infra':
+    case 'infrastructure':
       return 'Infrastructure';
     default:
       return 'Standard';

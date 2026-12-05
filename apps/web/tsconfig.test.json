@@ -1,12 +1,14 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "src/components/marketing",
+    "rootDir": "src/components",
     "outDir": "dist-test",
     "lib": ["ES2023", "DOM"]
   },
   "include": [
     "src/components/marketing/marketingDraftHelpers.ts",
-    "src/components/marketing/marketingDraftHelpers.test.ts"
+    "src/components/marketing/marketingDraftHelpers.test.ts",
+    "src/components/domains/domainUiHelpers.ts",
+    "src/components/domains/domainUiHelpers.test.ts"
   ]
 }

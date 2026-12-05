@@ -513,9 +513,17 @@ export function DomainsView() {
 
         {/* Workspace Body */}
         {detailQuery.isLoading ? (
-          <Card className="p-8 text-center text-sm text-[var(--color-text-muted)]">
-            Loading domain configuration...
-          </Card>
+          <div className="space-y-4">
+            <Card className="p-5 animate-pulse space-y-3">
+              <div className="h-5 w-44 rounded bg-[var(--color-surface-muted)]" />
+              <div className="h-3.5 w-72 rounded bg-[var(--color-surface-muted)]" />
+              <div className="grid grid-cols-1 gap-3 pt-2 md:grid-cols-3">
+                <div className="h-16 rounded-lg bg-[var(--color-surface-muted)]" />
+                <div className="h-16 rounded-lg bg-[var(--color-surface-muted)]" />
+                <div className="h-16 rounded-lg bg-[var(--color-surface-muted)]" />
+              </div>
+            </Card>
+          </div>
         ) : detailQuery.isError || !detail ? (
           <Card className="p-8 text-center text-sm text-red-600 dark:text-red-400">
             Unable to load domain details. Please click Verify DNS or return to All Domains.
@@ -523,30 +531,80 @@ export function DomainsView() {
         ) : (
           <div className="space-y-6">
             {activeTab === 'overview' && (
-              <div className="space-y-6">
-                <Card className="p-5">
+              <div className="space-y-5">
+                <Card className="p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
                       <h3 className="text-base font-semibold text-[var(--color-text)]">
-                        Setup Checklist &amp; Summary
+                        Domain Readiness &amp; Required Actions
                       </h3>
                       <p className="mt-1 text-xs text-[var(--color-text-muted)]">
                         {getConciseIssueSummary(detail.domain)}
+                        {detail.domain.lastDnsCheckedAt
+                          ? ` · Last checked ${formatShortTimestamp(detail.domain.lastDnsCheckedAt)}`
+                          : ''}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
                       <Button variant="secondary" size="sm" onClick={() => setActiveTab('dns')}>
                         Open DNS Setup
                       </Button>
-                      <Button size="sm" onClick={navigateToSenderIdentities}>
-                        Sender Identities
-                        <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-                      </Button>
+                      {detail.domain.sendingEnabled ? (
+                        <Button size="sm" onClick={navigateToSenderIdentities}>
+                          Sender Identities
+                          <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
-                </Card>
 
-                <DomainDeliverabilityTab detail={detail} />
+                  {/* Required Customer Actions */}
+                  {(() => {
+                    const actionItems = detail.diagnostics.records.filter(
+                      (r) =>
+                        r.managedBy !== 'platform' &&
+                        r.configuredFor !== 'infrastructure' &&
+                        (r.requirementTier === 'mandatory' || r.required) &&
+                        r.status !== 'pass',
+                    );
+                    if (actionItems.length === 0) {
+                      return (
+                        <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="h-4 w-4 shrink-0" />
+                          <span>
+                            All mandatory DNS checks passed. Your domain configuration looks healthy.
+                          </span>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="divide-y divide-[var(--color-border)] rounded-lg border border-[var(--color-border)]">
+                        {actionItems.map((rec) => (
+                          <div
+                            key={rec.id}
+                            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-2 font-medium text-[var(--color-text)]">
+                                <span className="font-mono">{rec.type}</span>
+                                <span>{rec.purpose ?? rec.host}</span>
+                              </div>
+                              <p className="text-[var(--color-text-muted)]">
+                                {rec.recommendedAction || rec.error || rec.remediation}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <DnsStateBadge state={rec.status} />
+                              <Button variant="secondary" size="sm" onClick={() => setActiveTab('dns')}>
+                                Fix in DNS Setup
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </Card>
               </div>
             )}
 
@@ -590,6 +648,9 @@ export function DomainsView() {
                   onAudit={() => auditMutation.mutate(detail.domain.id)}
                   auditing={auditMutation.isPending}
                 />
+                <div className="border-t border-[var(--color-border)] pt-6">
+                  <DomainDeliverabilityTab detail={detail} />
+                </div>
                 <div className="border-t border-[var(--color-border)] pt-6">
                   <DomainSecurityTab
                     detail={detail}
@@ -805,8 +866,16 @@ export function DomainsView() {
 
       {/* Clean Full-Width Domain Directory */}
       {listQuery.isLoading ? (
-        <Card className="p-8 text-center text-sm text-[var(--color-text-muted)]">
-          Loading domains...
+        <Card className="divide-y divide-[var(--color-border)] overflow-hidden">
+          {[0, 1, 2].map((idx) => (
+            <div key={idx} className="flex items-center justify-between gap-4 px-5 py-4 animate-pulse">
+              <div className="space-y-2">
+                <div className="h-4 w-40 rounded bg-[var(--color-surface-muted)]" />
+                <div className="h-3 w-64 rounded bg-[var(--color-surface-muted)]" />
+              </div>
+              <div className="h-4 w-28 rounded bg-[var(--color-surface-muted)]" />
+            </div>
+          ))}
         </Card>
       ) : domains.length === 0 ? (
         <EmptyState
