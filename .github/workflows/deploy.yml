@@ -79,6 +79,7 @@ jobs:
           if [[ -n "${ROLLBACK_TAG}" ]]; then
             ./scripts/rollback-ec2.sh "${ROLLBACK_TAG}"
           else
+            git config --global --add safe.directory "${DEPLOY_PATH}"
             git fetch origin main
             git checkout -B main "${TARGET_SHA}"
             chmod +x scripts/*.sh
