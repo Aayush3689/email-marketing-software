@@ -42,6 +42,11 @@ import {
   type ReadinessDeps,
 } from './routes/health.js';
 import { createMailboxesRouter, type MailboxStore } from './routes/mailboxes.js';
+import {
+  assertAuthorizedSenderIdentity,
+  createSenderIdentitiesRouter,
+  type SenderIdentityStore,
+} from './routes/sender-identities.js';
 import { createWebhooksRouter, type WebhookStore } from './routes/webhooks.js';
 
 export interface AppDependencies {
@@ -58,6 +63,7 @@ export interface AppDependencies {
   mailboxStore?: MailboxStore;
   credentialsStore?: CredentialsStore;
   marketingStore?: MarketingStore;
+  senderIdentityStore?: SenderIdentityStore;
   webhookStore?: WebhookStore;
   analyticsStore?: AnalyticsStore;
   adminStore?: AdminControlStore;
@@ -136,7 +142,31 @@ export function createApp(deps: AppDependencies): Express {
   const dispatchCampaignBroadcast = async (campaign: CampaignRecord): Promise<number> => {
     if (!deps.emails || !deps.domainStore || !deps.marketingStore) return 0;
     const orgId = campaign.organizationId;
-    const domain = await deps.domainStore.getDomain(orgId, campaign.domainId);
+    let domain = await deps.domainStore.getDomain(orgId, campaign.domainId);
+    let authorizedFromEmail: string | null = null;
+    let authorizedReplyTo: string | null = campaign.replyTo ?? null;
+
+    if (deps.senderIdentityStore) {
+      if (!campaign.senderIdentityId) {
+        throw new AppError(400, 'SENDER_IDENTITY_REQUIRED', 'Broadcast requires an active verified sender identity');
+      }
+      if (campaign.senderMigrationStatus === 'needs_review') {
+        throw new AppError(400, 'SENDER_IDENTITY_REVIEW_REQUIRED', 'Broadcast uses a legacy sender address that needs review before sending');
+      }
+      const verified = await assertAuthorizedSenderIdentity({
+        orgId,
+        senderIdentityId: campaign.senderIdentityId,
+        senderIdentityStore: deps.senderIdentityStore,
+        domainStore: deps.domainStore,
+      });
+      if (campaign.fromEmail && campaign.fromEmail.trim().toLowerCase() !== verified.identity.fromEmail.toLowerCase()) {
+        throw new AppError(403, 'SENDER_IDENTITY_MISMATCH', 'Broadcast From email does not match its assigned sender identity');
+      }
+      domain = verified.domain;
+      authorizedFromEmail = verified.identity.fromEmail;
+      if (authorizedReplyTo === null) authorizedReplyTo = verified.identity.replyToEmail;
+    }
+
     if (!domain || !domain.ownershipVerifiedAt || !domain.sendingEnabled || domain.isSuspended) {
       throw new AppError(403, 'DOMAIN_NOT_READY', 'Sending domain must be verified, enabled, and active');
     }
@@ -178,7 +208,7 @@ export function createApp(deps: AppDependencies): Express {
     if (!rawHtml && !rawText) return 0;
 
     const senderLocal = domain.defaultSenderLocalPart || 'newsletter';
-    const fromAddr = campaign.fromEmail || `${senderLocal}@${domain.domainName}`;
+    const fromAddr = authorizedFromEmail ?? campaign.fromEmail ?? `${senderLocal}@${domain.domainName}`;
     let sent = 0;
 
     for (const contact of eligible) {
@@ -191,7 +221,7 @@ export function createApp(deps: AppDependencies): Express {
       let html = renderPersonalizedContent(rawHtml, vars);
       let text = renderPersonalizedContent(rawText || htmlToPlainText(html), vars);
       let headers: Record<string, string> = {};
-      if (campaign.replyTo) headers['Reply-To'] = campaign.replyTo;
+      if (authorizedReplyTo) headers['Reply-To'] = authorizedReplyTo;
 
       const messageRefId = uuidv7();
       const recipientId = uuidv7();
@@ -247,6 +277,17 @@ export function createApp(deps: AppDependencies): Express {
     return sent;
   };
 
+  if (deps.jwtSecret && deps.senderIdentityStore && deps.domainStore) {
+    app.use(
+      '/v1',
+      createSenderIdentitiesRouter({
+        store: deps.senderIdentityStore,
+        domainStore: deps.domainStore,
+        jwtSecret: deps.jwtSecret,
+      })
+    );
+  }
+
   if (deps.jwtSecret && deps.marketingStore) {
     app.use(
       '/v1',
@@ -255,6 +296,7 @@ export function createApp(deps: AppDependencies): Express {
         jwtSecret: deps.jwtSecret,
         ...(deps.analyticsStore ? { analyticsStore: deps.analyticsStore } : {}),
         ...(deps.domainStore ? { domainStore: deps.domainStore } : {}),
+        ...(deps.senderIdentityStore ? { senderIdentityStore: deps.senderIdentityStore } : {}),
         ...(deps.emails && deps.domainStore
           ? {
               onCampaignStarted: dispatchCampaignBroadcast,
@@ -297,6 +339,8 @@ export function createApp(deps: AppDependencies): Express {
         store: deps.marketingStore,
         jwtSecret: deps.jwtSecret,
         ...(deps.analyticsStore ? { analyticsStore: deps.analyticsStore } : {}),
+        ...(deps.domainStore ? { domainStore: deps.domainStore } : {}),
+        ...(deps.senderIdentityStore ? { senderIdentityStore: deps.senderIdentityStore } : {}),
       })
     );
   }

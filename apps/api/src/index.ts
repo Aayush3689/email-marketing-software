@@ -22,8 +22,13 @@ import {
 import { LocalSpoolWriter, PgEmailSubmissionStore, S3SpoolWriter } from './routes/emails.js';
 import { InMemoryMailboxStore } from './routes/mailboxes.js';
 import type { ReadinessDeps } from './routes/health.js';
+import {
+  assertAuthorizedSenderIdentity,
+  InMemorySenderIdentityStore,
+} from './routes/sender-identities.js';
 import { InMemoryWebhookStore } from './routes/webhooks.js';
 import { PgMarketingPlatformStore, runMarketingBackgroundTick } from './stores/pg-marketing-platform-store.js';
+import { PgSenderIdentityStore } from './stores/pg-sender-identity-store.js';
 import {
   PgAnalyticsStore,
   PgAuthStore,
@@ -45,6 +50,9 @@ const credentialsStore = useInMemory
   ? new InMemoryCredentialsStore()
   : new PgCredentialsStore(pgPool);
 const marketingStore = useInMemory ? new InMemoryMarketingStore() : new PgMarketingPlatformStore(pgPool);
+const senderIdentityStore = useInMemory
+  ? new InMemorySenderIdentityStore(domainStore)
+  : new PgSenderIdentityStore(pgPool);
 const webhookStore = useInMemory
   ? new InMemoryWebhookStore()
   : new PgWebhookStore(pgPool, process.env.KEY_ENCRYPTION_SECRET ?? config.JWT_ACCESS_SECRET);
@@ -108,6 +116,7 @@ const app = createApp({
   mailboxStore,
   credentialsStore,
   marketingStore,
+  senderIdentityStore,
   webhookStore,
   analyticsStore,
   adminStore,
@@ -268,14 +277,26 @@ const marketingAutoTimer = setInterval(() => {
               secretKey: config.S3_SECRET_KEY ?? '',
             })
           : new LocalSpoolWriter(config.SPOOL_DIR);
-      const dom = await domainStore.getDomain(campaign.organizationId, campaign.domainId);
-      if (!dom || !dom.ownershipVerifiedAt || !dom.sendingEnabled || dom.isSuspended) return 0;
+      if (!campaign.senderIdentityId || campaign.senderMigrationStatus === 'needs_review') {
+        throw new Error('Scheduled broadcast requires an active verified sender identity');
+      }
+      const verifiedSender = await assertAuthorizedSenderIdentity({
+        orgId: campaign.organizationId,
+        senderIdentityId: campaign.senderIdentityId,
+        senderIdentityStore,
+        domainStore,
+      });
+      if (campaign.fromEmail && campaign.fromEmail.trim().toLowerCase() !== verifiedSender.identity.fromEmail.toLowerCase()) {
+        throw new Error('Broadcast From email does not match its assigned sender identity');
+      }
+      const dom = verifiedSender.domain;
       const { eligible } = await marketingStore.estimateBroadcastAudience(
         campaign.organizationId,
         campaign.audienceSpec ?? { mode: 'all' }
       );
       await marketingStore.snapshotCampaignRecipients(campaign.organizationId, campaign.id, eligible);
-      const fromAddr = campaign.fromEmail || `${dom.defaultSenderLocalPart || 'newsletter'}@${dom.domainName}`;
+      const fromAddr = verifiedSender.identity.fromEmail;
+      const replyToAddr = campaign.replyTo ?? verifiedSender.identity.replyToEmail;
       const { buildBasicRfc5322Mime } = await import('./routes/emails.js');
       const { instrumentTrackedEmail, renderPersonalizedContent, buildSubscriberVarMap, htmlToPlainText } = await import('./services/marketing-engine.js');
       const { uuidv7 } = await import('./utils/uuidv7.js');
@@ -306,7 +327,10 @@ const marketingAutoTimer = setInterval(() => {
           subject: subj,
           html: tracked.html,
           text: tracked.text,
-          headers: tracked.headers,
+          headers: {
+            ...(replyToAddr ? { 'Reply-To': replyToAddr } : {}),
+            ...tracked.headers,
+          },
         });
         const sp = await spool.writeMime(campaign.organizationId, mime);
         const res = await emailStore.submitTransactionalEmail({
@@ -329,13 +353,20 @@ const marketingAutoTimer = setInterval(() => {
       return sent;
     },
     sendSequenceStepEmail: async (step) => {
-      const dom = await domainStore.getDomain(step.organizationId, step.domainId);
-      if (!dom || !dom.ownershipVerifiedAt || !dom.sendingEnabled || dom.isSuspended) return;
+      if (!step.senderIdentityId) return;
+      const verifiedSender = await assertAuthorizedSenderIdentity({
+        orgId: step.organizationId,
+        senderIdentityId: step.senderIdentityId,
+        senderIdentityStore,
+        domainStore,
+      });
+      const dom = verifiedSender.domain;
       const emailStore = new PgEmailSubmissionStore(pgPool);
       const spool = new LocalSpoolWriter(config.SPOOL_DIR);
       const { buildBasicRfc5322Mime } = await import('./routes/emails.js');
       const { uuidv7 } = await import('./utils/uuidv7.js');
-      const fromAddr = step.fromEmail || `${dom.defaultSenderLocalPart || 'newsletter'}@${dom.domainName}`;
+      const fromAddr = verifiedSender.identity.fromEmail;
+      const replyToAddr = step.replyTo ?? verifiedSender.identity.replyToEmail;
       const rcptId = uuidv7();
       const envFrom = dom.customReturnPathDomain ? `bounces+${rcptId}@${dom.customReturnPathDomain}` : fromAddr;
       const mime = buildBasicRfc5322Mime({
@@ -344,7 +375,7 @@ const marketingAutoTimer = setInterval(() => {
         subject: step.subject,
         html: step.htmlBody,
         text: step.textBody,
-        headers: step.replyTo ? { 'Reply-To': step.replyTo } : {},
+        headers: replyToAddr ? { 'Reply-To': replyToAddr } : {},
       });
       const sp = await spool.writeMime(step.organizationId, mime);
       await emailStore.submitTransactionalEmail({

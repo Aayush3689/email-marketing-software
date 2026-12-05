@@ -127,7 +127,7 @@ impl<S: MessageStore + 'static> MessageStore for DkimSigningStore<S> {
 
         async move {
             let raw = inner.get_message(&key).await?;
-            let Some(domain) = extract_from_domain(&raw) else {
+            let Some((from_email, domain)) = extract_from_address_and_domain(&raw) else {
                 if default_policy == DkimSigningPolicy::Required {
                     metrics.record_dkim_failure("missing_from_domain");
                     error!(
@@ -140,6 +140,22 @@ impl<S: MessageStore + 'static> MessageStore for DkimSigningStore<S> {
                 }
                 return Ok(raw);
             };
+
+            if let Some(pool) = pg_pool.as_ref() {
+                if let Err(err) =
+                    validate_campaign_sender_identity(pool, &key, &from_email, &domain).await
+                {
+                    metrics.record_dkim_failure("unauthorized_sender_identity");
+                    error!(
+                        storage_key = %key,
+                        from_email = %from_email,
+                        domain = %domain,
+                        error = %err,
+                        "Blocked outbound campaign delivery: sender identity validation failed"
+                    );
+                    return Err(err);
+                }
+            }
 
             let (effective_policy, active) = match resolve_domain_policy_and_key(
                 &domain,
@@ -370,15 +386,228 @@ async fn fetch_domain_dkim_state(
     Ok(Some((policy, false, active_key)))
 }
 
-/// Extracts the normalized domain from the MIME `From:` header across any header block length.
+/// Extracts both normalized full address (`local@domain`) and domain from MIME `From:`.
 #[must_use]
-pub fn extract_from_domain(raw_mime: &[u8]) -> Option<String> {
+pub fn extract_from_address_and_domain(raw_mime: &[u8]) -> Option<(String, String)> {
     let parsed = MessageParser::default().parse(raw_mime)?;
     let addr = parsed.from()?.first()?;
-    let email = addr.address.as_deref()?;
-    let (_, domain) = email.rsplit_once('@')?;
-    let trimmed = domain.trim().to_ascii_lowercase();
-    (!trimmed.is_empty()).then_some(trimmed)
+    let email = addr.address.as_deref()?.trim().to_ascii_lowercase();
+    let (local, domain) = email.rsplit_once('@')?;
+    let trimmed_local = local.trim();
+    let trimmed_domain = domain.trim();
+    if trimmed_local.is_empty() || trimmed_domain.is_empty() {
+        return None;
+    }
+    Some((
+        format!("{trimmed_local}@{trimmed_domain}"),
+        trimmed_domain.to_string(),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn is_authorized_sender_identity_match(
+    sender_status: &str,
+    sender_from_email: &str,
+    domain_name: &str,
+    ownership_verified: bool,
+    sending_enabled: bool,
+    is_suspended: bool,
+    msg_from_email: &str,
+    msg_domain: &str,
+) -> Result<()> {
+    if !sender_status.eq_ignore_ascii_case("active") {
+        anyhow::bail!("SENDER_IDENTITY_INACTIVE: sender identity status is {sender_status}");
+    }
+    if !ownership_verified {
+        anyhow::bail!("SENDER_DOMAIN_UNVERIFIED: sending domain {domain_name} is not verified");
+    }
+    if !sending_enabled {
+        anyhow::bail!(
+            "SENDER_DOMAIN_DISABLED: sending domain {domain_name} is disabled for outbound mail"
+        );
+    }
+    if is_suspended {
+        anyhow::bail!("SENDER_DOMAIN_SUSPENDED: sending domain {domain_name} is suspended");
+    }
+    if !sender_from_email.eq_ignore_ascii_case(msg_from_email) {
+        anyhow::bail!(
+            "SENDER_FROM_MISMATCH: header From ({msg_from_email}) does not match configured sender identity ({sender_from_email})"
+        );
+    }
+    if !domain_name.eq_ignore_ascii_case(msg_domain) {
+        anyhow::bail!(
+            "SENDER_DOMAIN_MISMATCH: header domain ({msg_domain}) does not match domain ({domain_name})"
+        );
+    }
+    Ok(())
+}
+
+async fn validate_campaign_by_id(
+    pool: &PgPool,
+    cid: sqlx::types::Uuid,
+    msg_org_id: sqlx::types::Uuid,
+    msg_domain_id: sqlx::types::Uuid,
+    from_email: &str,
+    from_domain: &str,
+) -> Result<()> {
+    let row = sqlx::query(
+        r"SELECT c.organization_id AS c_org_id,
+                 si.id AS si_id,
+                 si.status AS si_status,
+                 LOWER(si.from_email::text) AS si_from_email,
+                 si.domain_id AS si_domain_id,
+                 d.domain_name::text AS d_name,
+                 (d.ownership_verified_at IS NOT NULL) AS d_verified,
+                 d.sending_enabled AS d_sending_enabled,
+                 d.is_suspended AS d_suspended
+            FROM campaigns c
+            LEFT JOIN sender_identities si
+              ON si.id = c.sender_identity_id
+             AND si.organization_id = c.organization_id
+            LEFT JOIN domains d
+              ON d.id = si.domain_id
+             AND d.organization_id = c.organization_id
+           WHERE c.id = $1
+           LIMIT 1",
+    )
+    .bind(cid)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(rec) = row else {
+        anyhow::bail!("CAMPAIGN_NOT_FOUND: campaign {cid} not found for outbound message");
+    };
+    let c_org_id: sqlx::types::Uuid = rec.try_get("c_org_id")?;
+    if c_org_id != msg_org_id {
+        anyhow::bail!(
+            "SENDER_ORG_MISMATCH: campaign organization does not match message organization"
+        );
+    }
+    let si_id: Option<sqlx::types::Uuid> = rec.try_get("si_id").unwrap_or(None);
+    if si_id.is_none() {
+        anyhow::bail!("SENDER_IDENTITY_MISSING: campaign {cid} has no authorized sender identity");
+    }
+    let si_domain_id: Option<sqlx::types::Uuid> = rec.try_get("si_domain_id").unwrap_or(None);
+    if si_domain_id != Some(msg_domain_id) {
+        anyhow::bail!(
+            "SENDER_DOMAIN_MISMATCH: sender identity domain does not match message domain"
+        );
+    }
+    let si_status: String = rec.try_get("si_status").unwrap_or_default();
+    let si_from_email: String = rec.try_get("si_from_email").unwrap_or_default();
+    let d_name: String = rec.try_get("d_name").unwrap_or_default();
+    let d_verified: bool = rec.try_get("d_verified").unwrap_or(false);
+    let d_sending_enabled: bool = rec.try_get("d_sending_enabled").unwrap_or(false);
+    let d_suspended: bool = rec.try_get("d_suspended").unwrap_or(true);
+
+    is_authorized_sender_identity_match(
+        &si_status,
+        &si_from_email,
+        &d_name,
+        d_verified,
+        d_sending_enabled,
+        d_suspended,
+        from_email,
+        from_domain,
+    )
+}
+
+async fn validate_sender_by_email(
+    pool: &PgPool,
+    msg_org_id: sqlx::types::Uuid,
+    msg_domain_id: sqlx::types::Uuid,
+    from_email: &str,
+    from_domain: &str,
+) -> Result<()> {
+    let row = sqlx::query(
+        r"SELECT si.status AS si_status,
+                 LOWER(si.from_email::text) AS si_from_email,
+                 d.domain_name::text AS d_name,
+                 (d.ownership_verified_at IS NOT NULL) AS d_verified,
+                 d.sending_enabled AS d_sending_enabled,
+                 d.is_suspended AS d_suspended
+            FROM sender_identities si
+            JOIN domains d
+              ON d.id = si.domain_id
+             AND d.organization_id = si.organization_id
+           WHERE si.organization_id = $1
+             AND si.domain_id = $2
+             AND LOWER(si.from_email::text) = $3
+           LIMIT 1",
+    )
+    .bind(msg_org_id)
+    .bind(msg_domain_id)
+    .bind(from_email)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(rec) = row else {
+        anyhow::bail!(
+            "SENDER_IDENTITY_MISSING: no authorized sender identity matches {from_email} in org"
+        );
+    };
+    let si_status: String = rec.try_get("si_status").unwrap_or_default();
+    let si_from_email: String = rec.try_get("si_from_email").unwrap_or_default();
+    let d_name: String = rec.try_get("d_name").unwrap_or_default();
+    let d_verified: bool = rec.try_get("d_verified").unwrap_or(false);
+    let d_sending_enabled: bool = rec.try_get("d_sending_enabled").unwrap_or(false);
+    let d_suspended: bool = rec.try_get("d_suspended").unwrap_or(true);
+
+    is_authorized_sender_identity_match(
+        &si_status,
+        &si_from_email,
+        &d_name,
+        d_verified,
+        d_sending_enabled,
+        d_suspended,
+        from_email,
+        from_domain,
+    )
+}
+
+async fn validate_campaign_sender_identity(
+    pool: &PgPool,
+    storage_key: &str,
+    from_email: &str,
+    from_domain: &str,
+) -> Result<()> {
+    let msg_row = sqlx::query(
+        r"SELECT organization_id, domain_id, source_type, campaign_id
+            FROM messages
+           WHERE body_storage_key = $1
+           ORDER BY created_at DESC
+           LIMIT 1",
+    )
+    .bind(storage_key)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(msg) = msg_row else {
+        return Ok(());
+    };
+
+    let source_type: String = msg.try_get("source_type").unwrap_or_default();
+    if source_type != "campaign" {
+        return Ok(());
+    }
+
+    let msg_org_id: sqlx::types::Uuid = msg.try_get("organization_id")?;
+    let msg_domain_id: sqlx::types::Uuid = msg.try_get("domain_id")?;
+    let campaign_id: Option<sqlx::types::Uuid> = msg.try_get("campaign_id").unwrap_or(None);
+
+    if let Some(cid) = campaign_id {
+        return validate_campaign_by_id(
+            pool,
+            cid,
+            msg_org_id,
+            msg_domain_id,
+            from_email,
+            from_domain,
+        )
+        .await;
+    }
+
+    validate_sender_by_email(pool, msg_org_id, msg_domain_id, from_email, from_domain).await
 }
 
 #[cfg(test)]
@@ -585,5 +814,77 @@ mod tests {
         let unsigned = store.get_message(key).await.unwrap();
         let text = String::from_utf8_lossy(&unsigned);
         assert!(!text.starts_with("DKIM-Signature:"));
+    }
+
+    #[test]
+    fn extract_from_address_and_domain_normalizes_display_name_header() {
+        let mime =
+            b"From: \"FastConnect Support\" <Support@FastConnect.IN>\r\nSubject: Hi\r\n\r\nHello";
+        let (addr, dom) = extract_from_address_and_domain(mime).unwrap();
+        assert_eq!(addr, "support@fastconnect.in");
+        assert_eq!(dom, "fastconnect.in");
+    }
+
+    #[test]
+    fn sender_identity_match_rejects_inactive_unverified_suspended_or_spoofed() {
+        assert!(is_authorized_sender_identity_match(
+            "active",
+            "support@fastconnect.in",
+            "fastconnect.in",
+            true,
+            true,
+            false,
+            "support@fastconnect.in",
+            "fastconnect.in",
+        )
+        .is_ok());
+
+        assert!(is_authorized_sender_identity_match(
+            "inactive",
+            "support@fastconnect.in",
+            "fastconnect.in",
+            true,
+            true,
+            false,
+            "support@fastconnect.in",
+            "fastconnect.in",
+        )
+        .is_err());
+
+        assert!(is_authorized_sender_identity_match(
+            "active",
+            "support@fastconnect.in",
+            "fastconnect.in",
+            false,
+            true,
+            false,
+            "support@fastconnect.in",
+            "fastconnect.in",
+        )
+        .is_err());
+
+        assert!(is_authorized_sender_identity_match(
+            "active",
+            "support@fastconnect.in",
+            "fastconnect.in",
+            true,
+            true,
+            true,
+            "support@fastconnect.in",
+            "fastconnect.in",
+        )
+        .is_err());
+
+        assert!(is_authorized_sender_identity_match(
+            "active",
+            "support@fastconnect.in",
+            "fastconnect.in",
+            true,
+            true,
+            false,
+            "spoofed@evil.com",
+            "evil.com",
+        )
+        .is_err());
     }
 }

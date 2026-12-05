@@ -40,7 +40,8 @@ import {
   sanitizeMarketingHtml,
 } from '../services/marketing-engine.js';
 import type { AnalyticsStore } from './analytics.js';
-import type { DomainStore } from './domains.js';
+import type { DomainRecord, DomainStore } from './domains.js';
+import { assertAuthorizedSenderIdentity, type SenderIdentityStore } from './sender-identities.js';
 
 export interface TemplateVersionRecord {
   versionNumber: number;
@@ -71,6 +72,8 @@ export interface CampaignRecord {
   id: string;
   organizationId: string;
   domainId: string;
+  senderIdentityId?: string | null | undefined;
+  senderMigrationStatus?: 'ok' | 'needs_review' | undefined;
   templateId: string;
   name: string;
   status: 'draft' | 'scheduled' | 'sending' | 'running' | 'paused' | 'completed' | 'cancelled' | 'failed';
@@ -250,6 +253,8 @@ export interface MarketingStore {
   createCampaign(input: {
     organizationId: string;
     domainId: string;
+    senderIdentityId?: string | null | undefined;
+    senderMigrationStatus?: 'ok' | 'needs_review' | undefined;
     templateId: string;
     name: string;
     fromName?: string | undefined;
@@ -270,6 +275,8 @@ export interface MarketingStore {
     id: string,
     patch: Partial<{
       domainId: string;
+      senderIdentityId: string | null;
+      senderMigrationStatus: 'ok' | 'needs_review';
       templateId: string;
       name: string;
       fromName: string;
@@ -1170,6 +1177,8 @@ export class InMemoryMarketingStore implements MarketingStore {
     fromName?: string | undefined;
     fromEmail?: string | null | undefined;
     replyTo?: string | null | undefined;
+    senderIdentityId?: string | null | undefined;
+    senderMigrationStatus?: 'ok' | 'needs_review' | undefined;
     subject?: string | null | undefined;
     previewText?: string | undefined;
     htmlBody?: string | null | undefined;
@@ -1198,6 +1207,8 @@ export class InMemoryMarketingStore implements MarketingStore {
       fromName: input.fromName ?? '',
       fromEmail: input.fromEmail ?? null,
       replyTo: input.replyTo ?? null,
+      senderIdentityId: input.senderIdentityId ?? null,
+      senderMigrationStatus: input.senderMigrationStatus ?? 'ok',
       subject: input.subject ?? latestTpl?.subject ?? null,
       previewText: input.previewText ?? latestTpl?.previewText ?? '',
       htmlBody: html ? sanitizeMarketingHtml(html) : null,
@@ -1226,6 +1237,8 @@ export class InMemoryMarketingStore implements MarketingStore {
       fromName: string;
       fromEmail: string | null;
       replyTo: string | null;
+      senderIdentityId: string | null;
+      senderMigrationStatus: 'ok' | 'needs_review';
       subject: string | null;
       previewText: string;
       htmlBody: string | null;
@@ -1486,6 +1499,7 @@ export class InMemoryMarketingStore implements MarketingStore {
       id,
       organizationId: orgId,
       domainId: input.domainId ?? null,
+      senderIdentityId: input.senderIdentityId ?? null,
       name: input.name,
       description: input.description ?? '',
       fromName: input.fromName ?? '',
@@ -1521,6 +1535,7 @@ export class InMemoryMarketingStore implements MarketingStore {
     if (patch.name !== undefined) seq.name = patch.name;
     if (patch.description !== undefined) seq.description = patch.description;
     if (patch.domainId !== undefined) seq.domainId = patch.domainId;
+    if (patch.senderIdentityId !== undefined) seq.senderIdentityId = patch.senderIdentityId;
     if (patch.fromName !== undefined) seq.fromName = patch.fromName;
     if (patch.fromEmail !== undefined) seq.fromEmail = patch.fromEmail;
     if (patch.replyTo !== undefined) seq.replyTo = patch.replyTo;
@@ -1929,7 +1944,8 @@ const importContactsSchema = z.object({
 });
 
 const createCampaignSchema = z.object({
-  domainId: z.string().min(1),
+  domainId: z.string().min(1).optional(),
+  senderIdentityId: z.string().nullable().optional(),
   templateId: z.string().default(''),
   name: z.string().min(2).max(120),
   fromName: z.string().max(120).default(''),
@@ -1956,6 +1972,7 @@ export function createMarketingRouter(deps: {
   jwtSecret: string;
   analyticsStore?: AnalyticsStore;
   domainStore?: DomainStore;
+  senderIdentityStore?: SenderIdentityStore;
   onCampaignStarted?: (campaign: CampaignRecord) => Promise<number>;
   onSendTestEmail?: (input: {
     organizationId: string;
@@ -2089,18 +2106,124 @@ export function createMarketingRouter(deps: {
   });
 
   router.post('/campaigns', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
+    const orgId = req.auth!.orgId!;
     const parsed = createCampaignSchema.parse(req.body);
-    const campaign = await deps.store.createCampaign({
-      organizationId: req.auth!.orgId!,
+    let effectiveInput: Parameters<MarketingStore['createCampaign']>[0] = {
+      organizationId: orgId,
       ...parsed,
-    });
+      domainId: parsed.domainId ?? '',
+    };
+
+    if (deps.senderIdentityStore && deps.domainStore) {
+      if (parsed.senderIdentityId) {
+        const { identity } = await assertAuthorizedSenderIdentity({
+          orgId,
+          senderIdentityId: parsed.senderIdentityId,
+          senderIdentityStore: deps.senderIdentityStore,
+          domainStore: deps.domainStore,
+        });
+        if (parsed.domainId && parsed.domainId !== identity.domainId) {
+          throw new AppError(403, 'SENDER_DOMAIN_MISMATCH', 'Selected sender identity does not belong to the specified sending domain');
+        }
+        if (parsed.fromEmail && parsed.fromEmail.trim().toLowerCase() !== identity.fromEmail.toLowerCase()) {
+          throw new AppError(403, 'SENDER_SPOOFING_REJECTED', 'From email address cannot override the selected sender identity');
+        }
+        effectiveInput = {
+          ...effectiveInput,
+          domainId: identity.domainId,
+          senderIdentityId: identity.id,
+          senderMigrationStatus: 'ok',
+          fromEmail: identity.fromEmail,
+          fromName: parsed.fromName && parsed.fromName.trim().length > 0 ? parsed.fromName.trim() : identity.name,
+          replyTo: parsed.replyTo !== undefined ? parsed.replyTo : identity.replyToEmail,
+        };
+      } else {
+        if (!parsed.domainId) {
+          throw new AppError(400, 'SENDER_IDENTITY_REQUIRED', 'Select an active verified sender identity (or provide a domainId for an initial draft)');
+        }
+        if (parsed.fromEmail) {
+          throw new AppError(403, 'SENDER_IDENTITY_REQUIRED', 'Arbitrary From email input is not allowed; select a configured sender identity');
+        }
+        if (parsed.scheduledAt) {
+          throw new AppError(400, 'SENDER_IDENTITY_REQUIRED', 'Select an active verified sender identity before scheduling a broadcast');
+        }
+        effectiveInput = {
+          ...effectiveInput,
+          senderIdentityId: null,
+          senderMigrationStatus: 'ok',
+          fromEmail: null,
+        };
+      }
+    } else if (!parsed.domainId) {
+      throw new AppError(400, 'DOMAIN_REQUIRED', 'domainId is required');
+    }
+
+    const campaign = await deps.store.createCampaign(effectiveInput);
     res.status(201).json({ campaign });
   });
 
   router.patch('/campaigns/:id', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
     if (!deps.store.updateCampaign) throw new AppError(501, 'NOT_SUPPORTED', 'Broadcast editing not supported');
+    const orgId = req.auth!.orgId!;
+    const id = String(req.params.id ?? '');
     const patch = updateCampaignSchema.parse(req.body);
-    const updated = await deps.store.updateCampaign(req.auth!.orgId!, String(req.params.id ?? ''), patch as Parameters<NonNullable<MarketingStore['updateCampaign']>>[2]);
+    let effectivePatch: Record<string, unknown> = { ...patch };
+
+    if (deps.senderIdentityStore && deps.domainStore) {
+      if (patch.senderIdentityId) {
+        const { identity } = await assertAuthorizedSenderIdentity({
+          orgId,
+          senderIdentityId: patch.senderIdentityId,
+          senderIdentityStore: deps.senderIdentityStore,
+          domainStore: deps.domainStore,
+        });
+        if (patch.domainId && patch.domainId !== identity.domainId) {
+          throw new AppError(403, 'SENDER_DOMAIN_MISMATCH', 'Selected sender identity does not belong to the specified sending domain');
+        }
+        if (patch.fromEmail && patch.fromEmail.trim().toLowerCase() !== identity.fromEmail.toLowerCase()) {
+          throw new AppError(403, 'SENDER_SPOOFING_REJECTED', 'From email address cannot override the selected sender identity');
+        }
+        effectivePatch = {
+          ...effectivePatch,
+          domainId: identity.domainId,
+          senderIdentityId: identity.id,
+          senderMigrationStatus: 'ok',
+          fromEmail: identity.fromEmail,
+          ...(patch.fromName !== undefined ? { fromName: patch.fromName.trim() || identity.name } : {}),
+        };
+      } else if (patch.fromEmail !== undefined && patch.fromEmail !== null) {
+        const list = await deps.store.listCampaigns(orgId);
+        const existing = list.find((c) => c.id === id);
+        if (!existing) throw new AppError(404, 'NOT_FOUND', 'Campaign not found');
+        if (existing.fromEmail?.toLowerCase() !== patch.fromEmail.trim().toLowerCase()) {
+          throw new AppError(403, 'SENDER_IDENTITY_REQUIRED', 'Arbitrary From email input is not allowed; select a configured sender identity');
+        }
+      }
+
+      if (patch.status === 'scheduled' || (patch.scheduledAt !== undefined && patch.scheduledAt !== null)) {
+        const list = await deps.store.listCampaigns(orgId);
+        const existing = list.find((c) => c.id === id);
+        if (!existing) throw new AppError(404, 'NOT_FOUND', 'Campaign not found');
+        const nextSenderId = (effectivePatch.senderIdentityId as string | null | undefined) !== undefined
+          ? (effectivePatch.senderIdentityId as string | null)
+          : existing.senderIdentityId;
+        if (!nextSenderId) {
+          throw new AppError(400, 'SENDER_IDENTITY_REQUIRED', 'Select an active verified sender identity before scheduling a broadcast');
+        }
+        await assertAuthorizedSenderIdentity({
+          orgId,
+          senderIdentityId: nextSenderId,
+          senderIdentityStore: deps.senderIdentityStore,
+          domainStore: deps.domainStore,
+        });
+      }
+    }
+
+    const updated = await deps.store.updateCampaign(
+      orgId,
+      id,
+      effectivePatch as Parameters<NonNullable<MarketingStore['updateCampaign']>>[2]
+    );
     if (!updated) throw new AppError(404, 'NOT_FOUND', 'Campaign not found');
     res.json({ campaign: updated });
   });
@@ -2114,25 +2237,57 @@ export function createMarketingRouter(deps: {
   });
 
   router.post('/campaigns/:id/send-test', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
+    const orgId = req.auth!.orgId!;
     const body = z.object({ toEmail: emailAddressSchema }).parse(req.body);
-    const campaigns = await deps.store.listCampaigns(req.auth!.orgId!);
+    const campaigns = await deps.store.listCampaigns(orgId);
     const c = campaigns.find((x) => x.id === String(req.params.id ?? ''));
     if (!c) throw new AppError(404, 'NOT_FOUND', 'Campaign not found');
     if (!deps.onSendTestEmail || !deps.domainStore) {
       throw new AppError(501, 'NOT_SUPPORTED', 'Test email sending is not configured');
     }
-    const domain = await deps.domainStore.getDomain(req.auth!.orgId!, c.domainId);
-    if (!domain || !domain.ownershipVerifiedAt || !domain.sendingEnabled || domain.isSuspended) {
-      throw new AppError(403, 'DOMAIN_NOT_READY', 'Select a verified, active sending domain before sending test emails');
+
+    let domain: DomainRecord;
+    let fromEmail: string;
+    let fromName: string;
+    let replyTo: string | null = c.replyTo ?? null;
+
+    if (deps.senderIdentityStore) {
+      if (!c.senderIdentityId) {
+        throw new AppError(400, 'SENDER_IDENTITY_REQUIRED', 'Select an active verified sender identity before sending test emails');
+      }
+      if (c.senderMigrationStatus === 'needs_review') {
+        throw new AppError(400, 'SENDER_IDENTITY_REVIEW_REQUIRED', 'This draft uses an unverified legacy sender; select an active sender identity before sending');
+      }
+      const verified = await assertAuthorizedSenderIdentity({
+        orgId,
+        senderIdentityId: c.senderIdentityId,
+        senderIdentityStore: deps.senderIdentityStore,
+        domainStore: deps.domainStore,
+      });
+      if (c.fromEmail && c.fromEmail.trim().toLowerCase() !== verified.identity.fromEmail.toLowerCase()) {
+        throw new AppError(403, 'SENDER_IDENTITY_MISMATCH', 'Campaign From address does not match its assigned sender identity');
+      }
+      domain = verified.domain;
+      fromEmail = verified.identity.fromEmail;
+      fromName = c.fromName || verified.identity.name || domain.domainName;
+      replyTo = c.replyTo ?? verified.identity.replyToEmail;
+    } else {
+      const foundDomain = await deps.domainStore.getDomain(orgId, c.domainId);
+      if (!foundDomain || !foundDomain.ownershipVerifiedAt || !foundDomain.sendingEnabled || foundDomain.isSuspended) {
+        throw new AppError(403, 'DOMAIN_NOT_READY', 'Select a verified, active sending domain before sending test emails');
+      }
+      domain = foundDomain;
+      fromEmail = c.fromEmail || `${domain.defaultSenderLocalPart || 'newsletter'}@${domain.domainName}`;
+      fromName = c.fromName || domain.domainName;
     }
-    const fromEmail = c.fromEmail || `${domain.defaultSenderLocalPart || 'newsletter'}@${domain.domainName}`;
-    const tpls = await deps.store.listTemplates(req.auth!.orgId!, true);
+
+    const tpls = await deps.store.listTemplates(orgId, true);
     const tpl = tpls.find((t) => t.id === c.templateId);
     const tplVer = tpl?.versions.find((v) => v.versionNumber === tpl.activeVersion) ?? tpl?.versions[tpl.versions.length - 1];
     const subject = `[TEST] ${c.subject || tplVer?.subject || c.name}`;
     const htmlBody = c.htmlBody || tplVer?.htmlBody || `<p>${c.name}</p>`;
     const textBody = c.textBody || tplVer?.textBody || htmlToPlainText(htmlBody);
-    const contacts = await deps.store.listContacts(req.auth!.orgId!);
+    const contacts = await deps.store.listContacts(orgId);
     const matchedSub = contacts.find((s) => s.email.toLowerCase() === body.toEmail.toLowerCase());
     const testVars = matchedSub
       ? buildSubscriberVarMap({
@@ -2144,12 +2299,12 @@ export function createMarketingRouter(deps: {
       : { firstName: 'Preview', first_name: 'Preview', lastName: 'User', last_name: 'User', email: body.toEmail };
 
     await deps.onSendTestEmail({
-      organizationId: req.auth!.orgId!,
+      organizationId: orgId,
       domainId: domain.id,
       toEmail: body.toEmail,
-      fromName: c.fromName || domain.domainName,
+      fromName,
       fromEmail,
-      replyTo: c.replyTo ?? null,
+      replyTo,
       subject: renderTemplateString(subject, testVars),
       htmlBody: sanitizeMarketingHtml(renderTemplateString(htmlBody, testVars)),
       textBody: renderTemplateString(textBody, testVars),
@@ -2188,9 +2343,27 @@ export function createMarketingRouter(deps: {
       const list = await deps.store.listCampaigns(orgId);
       const target = list.find((c) => c.id === id);
       if (target) {
-        const domain = await deps.domainStore.getDomain(orgId, target.domainId);
-        if (!domain || !domain.ownershipVerifiedAt || !domain.sendingEnabled || domain.isSuspended) {
-          throw new AppError(403, 'DOMAIN_NOT_READY', 'Sending domain must be verified, enabled, and not suspended');
+        if (deps.senderIdentityStore) {
+          if (!target.senderIdentityId) {
+            throw new AppError(400, 'SENDER_IDENTITY_REQUIRED', 'Select an active verified sender identity before sending this broadcast');
+          }
+          if (target.senderMigrationStatus === 'needs_review') {
+            throw new AppError(400, 'SENDER_IDENTITY_REVIEW_REQUIRED', 'This draft uses a legacy sender address that needs review; select an active sender identity before sending');
+          }
+          const { identity } = await assertAuthorizedSenderIdentity({
+            orgId,
+            senderIdentityId: target.senderIdentityId,
+            senderIdentityStore: deps.senderIdentityStore,
+            domainStore: deps.domainStore,
+          });
+          if (target.fromEmail && target.fromEmail.trim().toLowerCase() !== identity.fromEmail.toLowerCase()) {
+            throw new AppError(403, 'SENDER_IDENTITY_MISMATCH', 'Broadcast From address does not match its assigned sender identity');
+          }
+        } else {
+          const domain = await deps.domainStore.getDomain(orgId, target.domainId);
+          if (!domain || !domain.ownershipVerifiedAt || !domain.sendingEnabled || domain.isSuspended) {
+            throw new AppError(403, 'DOMAIN_NOT_READY', 'Sending domain must be verified, enabled, and not suspended');
+          }
         }
       }
     }

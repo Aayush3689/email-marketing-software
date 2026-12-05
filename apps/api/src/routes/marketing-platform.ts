@@ -18,6 +18,8 @@ import { requireAuth, requireOrgRole } from '../auth/security.js';
 import { AppError } from '../middleware/error-handler.js';
 import type { AnalyticsStore } from './analytics.js';
 import type { MarketingStore } from './campaigns.js';
+import type { DomainStore } from './domains.js';
+import { assertAuthorizedSenderIdentity, type SenderIdentityStore } from './sender-identities.js';
 
 function escapeCsvCell(value: string): string {
   const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
@@ -28,6 +30,8 @@ export function createMarketingPlatformRouter(deps: {
   store: MarketingStore;
   jwtSecret: string;
   analyticsStore?: AnalyticsStore;
+  domainStore?: DomainStore;
+  senderIdentityStore?: SenderIdentityStore;
 }): Router {
   const router = Router();
   const auth = requireAuth(deps.jwtSecret);
@@ -376,13 +380,73 @@ export function createMarketingPlatformRouter(deps: {
     res.json({ sequences });
   });
 
+  async function validateAutomationNodes(
+    orgId: string,
+    nodes: unknown[],
+    requireActiveForPublish: boolean
+  ): Promise<unknown[]> {
+    if (!deps.senderIdentityStore || !deps.domainStore) return nodes;
+    const out: unknown[] = [];
+    for (const rawNode of nodes) {
+      if (!rawNode || typeof rawNode !== 'object') {
+        out.push(rawNode);
+        continue;
+      }
+      const node = { ...(rawNode as Record<string, unknown>) };
+      const config =
+        node.config && typeof node.config === 'object' ? { ...(node.config as Record<string, unknown>) } : {};
+      const senderIdentityId = typeof config.senderIdentityId === 'string' && config.senderIdentityId.trim()
+        ? config.senderIdentityId.trim()
+        : null;
+      const fromEmail = typeof config.fromEmail === 'string' && config.fromEmail.trim() ? config.fromEmail.trim() : null;
+
+      if (senderIdentityId) {
+        const { identity } = await assertAuthorizedSenderIdentity({
+          orgId,
+          senderIdentityId,
+          senderIdentityStore: deps.senderIdentityStore,
+          domainStore: deps.domainStore,
+        });
+        if (fromEmail && fromEmail.toLowerCase() !== identity.fromEmail.toLowerCase()) {
+          throw new AppError(403, 'SENDER_SPOOFING_REJECTED', 'Automation From email cannot override selected sender identity');
+        }
+        config.senderIdentityId = identity.id;
+        config.domainId = identity.domainId;
+        config.fromEmail = identity.fromEmail;
+        if (!config.fromName || typeof config.fromName !== 'string' || !config.fromName.trim()) {
+          config.fromName = identity.name;
+        }
+        if (config.replyTo === undefined && identity.replyToEmail) {
+          config.replyTo = identity.replyToEmail;
+        }
+        node.config = config;
+      } else if (fromEmail) {
+        throw new AppError(
+          403,
+          'SENDER_IDENTITY_REQUIRED',
+          'Arbitrary From email input in automation actions is not permitted; select a configured sender identity'
+        );
+      } else if (requireActiveForPublish && node.type === 'action_send_email') {
+        throw new AppError(
+          400,
+          'SENDER_IDENTITY_REQUIRED',
+          'Select an active verified sender identity for every email step before publishing an automation'
+        );
+      }
+      out.push(node);
+    }
+    return out;
+  }
+
   router.post('/sequences', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
     if (!deps.store.createSequence) throw new AppError(501, 'NOT_SUPPORTED', 'Sequences unavailable');
+    const orgId = req.auth!.orgId!;
     const body = z
       .object({
         name: z.string().min(2).max(120),
         description: z.string().max(300).default(''),
         domainId: z.string().nullable().default(null),
+        senderIdentityId: z.string().uuid().nullable().optional().default(null),
         fromName: z.string().max(120).default(''),
         fromEmail: z.string().nullable().default(null),
         replyTo: z.string().nullable().default(null),
@@ -392,17 +456,54 @@ export function createMarketingPlatformRouter(deps: {
         steps: z.array(z.any()).default([]),
       })
       .parse(req.body);
-    const sequence = await deps.store.createSequence(req.auth!.orgId!, body as Partial<EmailSequenceItem> & { name: string });
+
+    let effectiveBody = { ...body };
+    if (deps.senderIdentityStore && deps.domainStore) {
+      if (body.senderIdentityId) {
+        const { identity } = await assertAuthorizedSenderIdentity({
+          orgId,
+          senderIdentityId: body.senderIdentityId,
+          senderIdentityStore: deps.senderIdentityStore,
+          domainStore: deps.domainStore,
+        });
+        if (body.domainId && body.domainId !== identity.domainId) {
+          throw new AppError(403, 'SENDER_DOMAIN_MISMATCH', 'Selected sender identity does not belong to the specified domain');
+        }
+        if (body.fromEmail && body.fromEmail.trim().toLowerCase() !== identity.fromEmail.toLowerCase()) {
+          throw new AppError(403, 'SENDER_SPOOFING_REJECTED', 'Sequence From email cannot override selected sender identity');
+        }
+        effectiveBody = {
+          ...effectiveBody,
+          domainId: identity.domainId,
+          senderIdentityId: identity.id,
+          fromEmail: identity.fromEmail,
+          fromName: body.fromName.trim() || identity.name,
+          replyTo: body.replyTo !== null ? body.replyTo : identity.replyToEmail,
+        };
+      } else {
+        if (body.fromEmail) {
+          throw new AppError(403, 'SENDER_IDENTITY_REQUIRED', 'Arbitrary From email input is not allowed; select a configured sender identity');
+        }
+        if (body.enabled) {
+          throw new AppError(400, 'SENDER_IDENTITY_REQUIRED', 'Select an active verified sender identity before enabling a sequence');
+        }
+      }
+    }
+
+    const sequence = await deps.store.createSequence(orgId, effectiveBody as Partial<EmailSequenceItem> & { name: string });
     res.status(201).json({ sequence });
   });
 
   router.patch('/sequences/:id', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
     if (!deps.store.updateSequence) throw new AppError(501, 'NOT_SUPPORTED', 'Sequences unavailable');
+    const orgId = req.auth!.orgId!;
+    const id = String(req.params.id ?? '');
     const body = z
       .object({
         name: z.string().min(2).max(120).optional(),
         description: z.string().max(300).optional(),
         domainId: z.string().nullable().optional(),
+        senderIdentityId: z.string().uuid().nullable().optional(),
         fromName: z.string().max(120).optional(),
         fromEmail: z.string().nullable().optional(),
         replyTo: z.string().nullable().optional(),
@@ -412,7 +513,55 @@ export function createMarketingPlatformRouter(deps: {
         steps: z.array(z.any()).optional(),
       })
       .parse(req.body);
-    const sequence = await deps.store.updateSequence(req.auth!.orgId!, String(req.params.id ?? ''), body as Partial<EmailSequenceItem>);
+
+    let effectivePatch: Record<string, unknown> = { ...body };
+    if (deps.senderIdentityStore && deps.domainStore) {
+      const existing = deps.store.listSequences ? (await deps.store.listSequences(orgId)).find((s) => s.id === id) : undefined;
+      if (!existing && deps.store.listSequences) throw new AppError(404, 'NOT_FOUND', 'Sequence not found');
+      if (body.senderIdentityId) {
+        const { identity } = await assertAuthorizedSenderIdentity({
+          orgId,
+          senderIdentityId: body.senderIdentityId,
+          senderIdentityStore: deps.senderIdentityStore,
+          domainStore: deps.domainStore,
+        });
+        if (body.domainId && body.domainId !== identity.domainId) {
+          throw new AppError(403, 'SENDER_DOMAIN_MISMATCH', 'Selected sender identity does not belong to the specified domain');
+        }
+        if (body.fromEmail && body.fromEmail.trim().toLowerCase() !== identity.fromEmail.toLowerCase()) {
+          throw new AppError(403, 'SENDER_SPOOFING_REJECTED', 'Sequence From email cannot override selected sender identity');
+        }
+        effectivePatch = {
+          ...effectivePatch,
+          domainId: identity.domainId,
+          senderIdentityId: identity.id,
+          fromEmail: identity.fromEmail,
+          ...(body.fromName !== undefined ? { fromName: body.fromName.trim() || identity.name } : {}),
+        };
+      } else if (body.fromEmail !== undefined && body.fromEmail !== null) {
+        if (existing?.fromEmail?.toLowerCase() !== body.fromEmail.trim().toLowerCase()) {
+          throw new AppError(403, 'SENDER_IDENTITY_REQUIRED', 'Arbitrary From email input is not allowed; select a configured sender identity');
+        }
+      }
+
+      if (body.enabled === true) {
+        const nextSenderId =
+          effectivePatch.senderIdentityId !== undefined
+            ? (effectivePatch.senderIdentityId as string | null)
+            : existing?.senderIdentityId ?? null;
+        if (!nextSenderId) {
+          throw new AppError(400, 'SENDER_IDENTITY_REQUIRED', 'Select an active verified sender identity before enabling a sequence');
+        }
+        await assertAuthorizedSenderIdentity({
+          orgId,
+          senderIdentityId: nextSenderId,
+          senderIdentityStore: deps.senderIdentityStore,
+          domainStore: deps.domainStore,
+        });
+      }
+    }
+
+    const sequence = await deps.store.updateSequence(orgId, id, effectivePatch as Partial<EmailSequenceItem>);
     if (!sequence) throw new AppError(404, 'NOT_FOUND', 'Sequence not found');
     res.json({ sequence });
   });
@@ -427,8 +576,24 @@ export function createMarketingPlatformRouter(deps: {
 
   router.post('/sequences/:id/enroll', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
     if (!deps.store.enrollInSequence) throw new AppError(501, 'NOT_SUPPORTED', 'Sequences unavailable');
+    const orgId = req.auth!.orgId!;
+    const seqId = String(req.params.id ?? '');
+    if (deps.senderIdentityStore && deps.domainStore && deps.store.listSequences) {
+      const seq = (await deps.store.listSequences(orgId)).find((s) => s.id === seqId);
+      if (seq?.enabled) {
+        if (!seq.senderIdentityId) {
+          throw new AppError(400, 'SENDER_IDENTITY_REQUIRED', 'Sequence requires an active verified sender identity');
+        }
+        await assertAuthorizedSenderIdentity({
+          orgId,
+          senderIdentityId: seq.senderIdentityId,
+          senderIdentityStore: deps.senderIdentityStore,
+          domainStore: deps.domainStore,
+        });
+      }
+    }
     const body = z.object({ subscriberId: z.string().min(1) }).parse(req.body);
-    const enrollment = await deps.store.enrollInSequence(req.auth!.orgId!, String(req.params.id ?? ''), body.subscriberId);
+    const enrollment = await deps.store.enrollInSequence(orgId, seqId, body.subscriberId);
     res.status(201).json({ enrollment });
   });
 
@@ -449,6 +614,7 @@ export function createMarketingPlatformRouter(deps: {
 
   router.post('/automations', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
     if (!deps.store.createAutomation) throw new AppError(501, 'NOT_SUPPORTED', 'Automations unavailable');
+    const orgId = req.auth!.orgId!;
     const body = z
       .object({
         name: z.string().min(2).max(120),
@@ -459,12 +625,18 @@ export function createMarketingPlatformRouter(deps: {
         edges: z.array(z.any()).default([]),
       })
       .parse(req.body);
-    const automation = await deps.store.createAutomation(req.auth!.orgId!, body as Parameters<NonNullable<MarketingStore['createAutomation']>>[1]);
+    const validatedNodes = await validateAutomationNodes(orgId, body.nodes, false);
+    const automation = await deps.store.createAutomation(orgId, {
+      ...body,
+      nodes: validatedNodes,
+    } as Parameters<NonNullable<MarketingStore['createAutomation']>>[1]);
     res.status(201).json({ automation });
   });
 
   router.patch('/automations/:id', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
     if (!deps.store.updateAutomation) throw new AppError(501, 'NOT_SUPPORTED', 'Automations unavailable');
+    const orgId = req.auth!.orgId!;
+    const id = String(req.params.id ?? '');
     const body = z
       .object({
         name: z.string().min(2).max(120).optional(),
@@ -476,7 +648,17 @@ export function createMarketingPlatformRouter(deps: {
         edges: z.array(z.any()).optional(),
       })
       .parse(req.body);
-    const automation = await deps.store.updateAutomation(req.auth!.orgId!, String(req.params.id ?? ''), body as Partial<AutomationItem>);
+
+    const existing = deps.store.listAutomations ? (await deps.store.listAutomations(orgId)).find((a) => a.id === id) : undefined;
+    if (!existing && deps.store.listAutomations) throw new AppError(404, 'NOT_FOUND', 'Automation not found');
+    const nextStatus = body.status ?? existing?.status ?? 'draft';
+    const nodesToValidate = body.nodes ?? existing?.nodes ?? [];
+    const validatedNodes = await validateAutomationNodes(orgId, nodesToValidate, nextStatus === 'published');
+
+    const automation = await deps.store.updateAutomation(orgId, id, {
+      ...body,
+      ...(body.nodes !== undefined ? { nodes: validatedNodes } : {}),
+    } as Partial<AutomationItem>);
     if (!automation) throw new AppError(404, 'NOT_FOUND', 'Automation not found');
     res.json({ automation });
   });

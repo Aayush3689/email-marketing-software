@@ -16,12 +16,12 @@ import {
   Loader2,
   RefreshCw,
   Send,
-  ShieldAlert,
   Users,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { api, type CampaignItem } from '../../lib/api.js';
+import { SenderIdentitySelector } from './SenderIdentitiesSection.js';
 import { TagMultiSelect, useCentralTags } from './TagSelector.js';
 import {
   compileClientBlocks,
@@ -62,6 +62,8 @@ function buildInitialDraft(
 
     return {
       domainId: campaign.domainId,
+      senderIdentityId: campaign.senderIdentityId ?? '',
+      senderMigrationStatus: campaign.senderMigrationStatus,
       templateId: campaign.templateId ?? '',
       name: campaign.name,
       fromName: campaign.fromName ?? '',
@@ -83,12 +85,12 @@ function buildInitialDraft(
   const compiled = compileClientBlocks(DEFAULT_TEMPLATE_BLOCKS);
   return {
     domainId: defaultVerifiedDomain?.id ?? '',
+    senderIdentityId: '',
+    senderMigrationStatus: 'ok',
     templateId: '',
     name: '',
     fromName: '',
-    fromEmail: defaultVerifiedDomain
-      ? `${defaultVerifiedDomain.defaultSenderLocalPart ?? 'newsletter'}@${defaultVerifiedDomain.domainName}`
-      : '',
+    fromEmail: '',
     replyTo: '',
     subject: 'Newsletter update for {{firstName | fallback: "you"}}',
     previewText: '',
@@ -115,10 +117,27 @@ export function BroadcastComposerWorkspace({
   const qc = useQueryClient();
   const { byId: tagById } = useCentralTags();
   const domainsQuery = useQuery({ queryKey: ['domains'], queryFn: () => api.listDomains() });
+  const senderIdentitiesQuery = useQuery({
+    queryKey: ['sender-identities'],
+    queryFn: () => api.listSenderIdentities(),
+  });
   const templatesQuery = useQuery({ queryKey: ['templates', false], queryFn: () => api.listTemplates(false) });
   const segmentsQuery = useQuery({ queryKey: ['segments'], queryFn: () => api.listSegments() });
 
   const allDomains = domainsQuery.data?.domains ?? [];
+  const allIdentities = senderIdentitiesQuery.data?.senderIdentities ?? [];
+  const availableIdentities = useMemo(
+    () =>
+      allIdentities.filter(
+        (si) =>
+          si.status === 'active' &&
+          si.verificationStatus === 'verified' &&
+          si.domainVerified &&
+          si.domainSendingEnabled &&
+          !si.domainSuspended
+      ),
+    [allIdentities]
+  );
   const verifiedSendingDomains = useMemo(
     () => allDomains.filter((d) => Boolean(d.ownershipVerifiedAt) && d.sendingEnabled && !d.isSuspended),
     [allDomains]
@@ -181,17 +200,27 @@ export function BroadcastComposerWorkspace({
     },
   });
 
-  // Backfill first verified domain when opening a blank composer after domains query loads
+  // Backfill first active sender identity when opening a blank composer after queries load
   useEffect(() => {
-    if (!initialCampaign && !draft.domainId && verifiedSendingDomains[0]) {
+    if (!initialCampaign && !draft.senderIdentityId && availableIdentities[0]) {
+      const si = availableIdentities[0];
+      setDraft((prev) => ({
+        ...prev,
+        senderIdentityId: si.id,
+        senderMigrationStatus: 'ok',
+        domainId: si.domainId,
+        fromName: prev.fromName || si.name,
+        fromEmail: si.fromEmail,
+        replyTo: prev.replyTo || si.replyToEmail || '',
+      }));
+    } else if (!initialCampaign && !draft.domainId && verifiedSendingDomains[0]) {
       const dom = verifiedSendingDomains[0];
       setDraft((prev) => ({
         ...prev,
         domainId: dom.id,
-        fromEmail: prev.fromEmail || `${dom.defaultSenderLocalPart ?? 'newsletter'}@${dom.domainName}`,
       }));
     }
-  }, [draft.domainId, initialCampaign, verifiedSendingDomains]);
+  }, [availableIdentities, draft.domainId, draft.senderIdentityId, initialCampaign, verifiedSendingDomains]);
 
   const updateDraft = (updater: Partial<BroadcastDraftPayload> | ((prev: BroadcastDraftPayload) => BroadcastDraftPayload)) => {
     setDraft((prev) => {
@@ -222,15 +251,23 @@ export function BroadcastComposerWorkspace({
     };
   }, [draft.audienceSpec]);
 
-  const selectedDomain = allDomains.find((d) => d.id === draft.domainId);
-  const selectedDomainIsVerified = Boolean(
-    selectedDomain?.ownershipVerifiedAt && selectedDomain.sendingEnabled && !selectedDomain.isSuspended
+  const selectedIdentity = allIdentities.find((si) => si.id === draft.senderIdentityId) ?? null;
+  const selectedIdentityReady = Boolean(
+    selectedIdentity &&
+      selectedIdentity.status === 'active' &&
+      selectedIdentity.verificationStatus === 'verified' &&
+      selectedIdentity.domainVerified &&
+      selectedIdentity.domainSendingEnabled &&
+      !selectedIdentity.domainSuspended
   );
-  const fromEmailDomain = draft.fromEmail.includes('@') ? draft.fromEmail.split('@')[1]?.trim().toLowerCase() : '';
-  const senderDomainMismatch =
-    Boolean(selectedDomain && fromEmailDomain && fromEmailDomain !== selectedDomain.domainName.toLowerCase());
+  const selectedDomain = allDomains.find((d) => d.id === (selectedIdentity?.domainId || draft.domainId));
 
-  const step1Valid = Boolean(draft.name.trim() && draft.domainId && selectedDomainIsVerified && draft.subject.trim() && !senderDomainMismatch);
+  const step1Valid = Boolean(
+    draft.name.trim() &&
+      draft.subject.trim() &&
+      selectedIdentityReady &&
+      draft.senderMigrationStatus !== 'needs_review'
+  );
   const step2Valid = (estimateResult?.estimate.eligibleCount ?? 1) >= 0;
   const step3Valid = Boolean(draft.subject.trim() && draft.htmlBody.trim());
 
@@ -251,8 +288,8 @@ export function BroadcastComposerWorkspace({
       toast.error('Enter a test recipient email address');
       return;
     }
-    if (!draft.domainId) {
-      toast.error('Select a verified sending domain first');
+    if (!selectedIdentityReady) {
+      toast.error('Select an active, verified sender identity first');
       return;
     }
     setSendingTest(true);
@@ -590,91 +627,68 @@ export function BroadcastComposerWorkspace({
 
           <Card className="p-5 space-y-4">
             <div>
-              <h3 className="text-sm font-semibold text-[var(--color-text)]">Verified Sending Domain &amp; Sender</h3>
+              <h3 className="text-sm font-semibold text-[var(--color-text)]">Verified Sender Identity</h3>
               <p className="text-xs text-[var(--color-text-muted)]">
-                Only ownership-verified, non-suspended domains with Sending enabled can dispatch broadcasts.
+                Select an authorized sender identity configured under a verified, active sending domain.
               </p>
             </div>
 
-            {verifiedSendingDomains.length === 0 ? (
-              <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-[var(--color-danger)]">
-                <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
-                <div>
-                  <strong>No verified sending domain available.</strong> Verify domain ownership and enable sending in{' '}
-                  <strong>Domains &amp; DNS</strong> first.
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">Sending Domain *</label>
-                  <select
-                    value={draft.domainId}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      const dom = allDomains.find((d) => d.id === id);
-                      const local = (draft.fromEmail.split('@')[0] || dom?.defaultSenderLocalPart || 'newsletter').trim();
-                      updateDraft({
-                        domainId: id,
-                        ...(dom ? { fromEmail: `${local}@${dom.domainName}` } : {}),
-                      });
-                    }}
-                    className="h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text)]"
-                  >
-                    <option value="">Select verified domain...</option>
-                    {allDomains.map((d) => {
-                      const ready = Boolean(d.ownershipVerifiedAt && d.sendingEnabled && !d.isSuspended);
-                      const reason = !d.ownershipVerifiedAt
-                        ? 'Unverified ownership'
-                        : !d.sendingEnabled
-                          ? 'Sending disabled'
-                          : d.isSuspended
-                            ? 'Suspended'
-                            : d.dkimStatus === 'pass'
-                              ? 'DKIM Verified'
-                              : 'DKIM pending';
-                      return (
-                        <option key={d.id} value={d.id} disabled={!ready}>
-                          {d.domainName} — {reason}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
+            <SenderIdentitySelector
+              senderIdentityId={draft.senderIdentityId || null}
+              legacyFromEmail={initialCampaign?.fromEmail}
+              legacyMigrationStatus={draft.senderMigrationStatus}
+              onSelect={(identity) => {
+                if (!identity) {
+                  updateDraft({
+                    senderIdentityId: '',
+                    senderMigrationStatus: 'ok',
+                    fromEmail: '',
+                  });
+                  return;
+                }
+                updateDraft({
+                  senderIdentityId: identity.id,
+                  senderMigrationStatus: 'ok',
+                  domainId: identity.domainId,
+                  fromName: identity.name,
+                  fromEmail: identity.fromEmail,
+                  replyTo: identity.replyToEmail ?? '',
+                });
+              }}
+            />
 
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">From Name</label>
-                    <Input
-                      value={draft.fromName}
-                      onChange={(e) => updateDraft({ fromName: e.target.value })}
-                      placeholder="FastConnect Team"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">From Email Address</label>
-                    <Input
-                      value={draft.fromEmail}
-                      onChange={(e) => updateDraft({ fromEmail: e.target.value })}
-                      placeholder="newsletter@yourdomain.com"
-                    />
-                  </div>
-                </div>
-                {senderDomainMismatch && (
-                  <p className="text-xs text-[var(--color-danger)]">
-                    Sender email domain (`{fromEmailDomain}`) must match selected domain (`{selectedDomain?.domainName}`).
-                  </p>
-                )}
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">Reply-To Address (Optional)</label>
-                  <Input
-                    value={draft.replyTo}
-                    onChange={(e) => updateDraft({ replyTo: e.target.value })}
-                    placeholder="support@yourdomain.com"
-                  />
-                </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
+                  From Name (Display Customization)
+                </label>
+                <Input
+                  value={draft.fromName}
+                  onChange={(e) => updateDraft({ fromName: e.target.value })}
+                  placeholder={selectedIdentity?.name || 'FastConnect Team'}
+                  disabled={!draft.senderIdentityId}
+                />
               </div>
-            )}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
+                  From Email Address (Locked to Identity)
+                </label>
+                <Input
+                  value={draft.fromEmail}
+                  disabled
+                  placeholder="Select a sender identity above"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">Reply-To Address (Optional)</label>
+              <Input
+                value={draft.replyTo}
+                onChange={(e) => updateDraft({ replyTo: e.target.value })}
+                placeholder={selectedIdentity?.replyToEmail || 'support@yourdomain.com'}
+                disabled={!draft.senderIdentityId}
+              />
+            </div>
           </Card>
         </div>
       )}
@@ -927,12 +941,16 @@ export function BroadcastComposerWorkspace({
               </div>
               <div className="space-y-2 text-xs">
                 <div className="flex items-center gap-2">
-                  {selectedDomainIsVerified ? (
+                  {selectedIdentityReady ? (
                     <CheckCircle2 className="h-4 w-4 text-emerald-500" />
                   ) : (
                     <AlertCircle className="h-4 w-4 text-[var(--color-danger)]" />
                   )}
-                  <span>Verified &amp; active sending domain (`{selectedDomain?.domainName ?? 'not selected'}`)</span>
+                  <span>
+                    Active verified sender identity (
+                    <code>{selectedIdentity?.fromEmail ?? 'not selected'}</code> · domain:{' '}
+                    {selectedDomain?.domainName ?? 'not selected'})
+                  </span>
                 </div>
                 <div className="flex items-center gap-2">
                   {draft.htmlBody.includes('unsubscribe') || draft.htmlBody.includes('{{unsubscribeUrl}}') ? (
@@ -979,7 +997,11 @@ export function BroadcastComposerWorkspace({
                   placeholder="you@yourdomain.com"
                   className="max-w-xs"
                 />
-                <Button variant="secondary" disabled={sendingTest || !draft.domainId} onClick={() => void handleSendTest()}>
+                <Button
+                  variant="secondary"
+                  disabled={sendingTest || !selectedIdentityReady}
+                  onClick={() => void handleSendTest()}
+                >
                   <Send className="h-3.5 w-3.5" /> {sendingTest ? 'Sending Test...' : 'Send Test Email'}
                 </Button>
               </div>

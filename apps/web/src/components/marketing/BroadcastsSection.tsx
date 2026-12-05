@@ -449,6 +449,11 @@ export function BroadcastsSection({ initialMode = 'broadcasts' }: { initialMode?
                       <td className="px-4 py-3 text-[var(--color-text-muted)]">
                         <div>{domain?.domainName ?? c.fromEmail ?? '—'}</div>
                         {c.fromEmail && <div className="text-[10px] font-mono">{c.fromEmail}</div>}
+                        {c.senderMigrationStatus === 'needs_review' && (
+                          <div className="mt-1">
+                            <Badge tone="warning">Select Sender Identity</Badge>
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-medium text-[var(--color-text)]">

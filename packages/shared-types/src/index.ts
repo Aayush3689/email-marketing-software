@@ -211,6 +211,7 @@ export interface EmailSequenceItem {
   id: string;
   organizationId: string;
   domainId: string | null;
+  senderIdentityId?: string | null;
   name: string;
   description: string;
   fromName: string;
@@ -563,4 +564,25 @@ export interface DnsRecordDescriptor {
   ttl: number;
   required: boolean;
   purpose: string;
+}
+
+export type SenderIdentityStatus = 'active' | 'inactive';
+export type SenderIdentityVerificationStatus = 'pending' | 'verified' | 'failed';
+
+export interface SenderIdentityItem {
+  id: string;
+  organizationId: string;
+  domainId: string;
+  domainName: string;
+  domainVerified: boolean;
+  domainSendingEnabled: boolean;
+  domainSuspended: boolean;
+  name: string;
+  fromEmail: string;
+  replyToEmail: string | null;
+  status: SenderIdentityStatus;
+  verificationStatus: SenderIdentityVerificationStatus;
+  verifiedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 }

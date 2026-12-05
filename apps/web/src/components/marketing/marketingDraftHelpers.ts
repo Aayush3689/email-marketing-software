@@ -2,6 +2,8 @@ import type { AudienceSelectionSpec, EmailTemplateBlock } from '@mail/shared-typ
 
 export interface BroadcastDraftPayload {
   domainId: string;
+  senderIdentityId: string;
+  senderMigrationStatus?: 'ok' | 'needs_review' | undefined;
   templateId: string;
   name: string;
   fromName: string;

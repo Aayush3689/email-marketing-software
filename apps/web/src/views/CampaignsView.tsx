@@ -10,6 +10,7 @@ import {
   Globe,
   ListOrdered,
   Mail,
+  MailCheck,
   Send,
   SlidersHorizontal,
   Tag,
@@ -25,6 +26,7 @@ import {
   SuppressionsSection,
 } from '../components/marketing/ImportExportAndSuppressions.js';
 import { SegmentsBuilderSection } from '../components/marketing/SegmentsBuilderSection.js';
+import { SenderIdentitiesSection } from '../components/marketing/SenderIdentitiesSection.js';
 import {
   AutomationsSection,
   GrowthSection,
@@ -39,7 +41,7 @@ import { TemplatesStudioSection } from '../components/marketing/TemplatesStudioS
 
 type TopSection = 'audience' | 'marketing' | 'automations' | 'growth';
 type AudienceTab = 'subscribers' | 'tags' | 'segments' | 'custom-fields' | 'import-export' | 'suppressions';
-type MarketingTab = 'broadcasts' | 'sequences' | 'templates' | 'analytics';
+type MarketingTab = 'broadcasts' | 'sequences' | 'sender-identities' | 'templates' | 'analytics';
 type AutomationTab = 'builder' | 'activity';
 type GrowthTab = 'forms' | 'landing-pages';
 
@@ -254,6 +256,9 @@ export function CampaignsView() {
             <button type="button" onClick={() => setMarketingTab('sequences')} className={subNavTabClass(marketingTab === 'sequences')}>
               <ListOrdered className="h-3.5 w-3.5" /> Sequences
             </button>
+            <button type="button" onClick={() => setMarketingTab('sender-identities')} className={subNavTabClass(marketingTab === 'sender-identities')}>
+              <MailCheck className="h-3.5 w-3.5" /> Sender Identities
+            </button>
             <button type="button" onClick={() => setMarketingTab('templates')} className={subNavTabClass(marketingTab === 'templates')}>
               <FileCode2 className="h-3.5 w-3.5" /> Templates
             </button>
@@ -264,6 +269,7 @@ export function CampaignsView() {
 
           {marketingTab === 'broadcasts' && <BroadcastsSection initialMode="broadcasts" />}
           {marketingTab === 'sequences' && <SequencesSection />}
+          {marketingTab === 'sender-identities' && <SenderIdentitiesSection />}
           {marketingTab === 'templates' && <TemplatesStudioSection />}
           {marketingTab === 'analytics' && <BroadcastsSection initialMode="analytics" />}
         </div>

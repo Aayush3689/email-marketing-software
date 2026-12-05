@@ -163,6 +163,37 @@ export const runDiagnosticsRequestSchema = z.object({
   bypassCache: z.boolean().optional(),
 });
 
+export const createSenderIdentitySchema = z.object({
+  domainId: z.string().trim().min(1).max(128),
+  name: z
+    .string()
+    .trim()
+    .min(1, 'Sender display name is required')
+    .max(120)
+    .refine(noCrlf, 'Sender name must not contain control characters'),
+  fromEmail: emailAddressSchema.transform((v) => v.toLowerCase()),
+  replyToEmail: emailAddressSchema
+    .transform((v) => v.toLowerCase())
+    .nullable()
+    .optional(),
+  requireMailboxVerification: z.boolean().optional(),
+});
+
+export const updateSenderIdentitySchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, 'Sender display name is required')
+    .max(120)
+    .refine(noCrlf, 'Sender name must not contain control characters')
+    .optional(),
+  replyToEmail: emailAddressSchema
+    .transform((v) => v.toLowerCase())
+    .nullable()
+    .optional(),
+  status: z.enum(['active', 'inactive']).optional(),
+});
+
 export const createTagSchema = z.object({
   name: z.string().trim().min(1).max(64),
   description: z.string().trim().max(300).default(''),

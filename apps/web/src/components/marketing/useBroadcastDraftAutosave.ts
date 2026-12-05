@@ -32,10 +32,11 @@ function buildApiPayload(
   }
   return {
     domainId: draft.domainId,
+    senderIdentityId: draft.senderIdentityId || null,
     ...(draft.templateId ? { templateId: draft.templateId } : {}),
     name: draft.name.trim() || 'Untitled Broadcast',
     ...(draft.fromName ? { fromName: draft.fromName } : { fromName: '' }),
-    fromEmail: draft.fromEmail.trim() || null,
+    ...(draft.senderIdentityId ? { fromEmail: draft.fromEmail.trim() || null } : {}),
     replyTo: draft.replyTo.trim() || null,
     subject: draft.subject || null,
     previewText: draft.previewText,

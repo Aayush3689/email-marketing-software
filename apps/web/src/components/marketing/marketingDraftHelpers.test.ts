@@ -39,6 +39,7 @@ function installMockLocalStorage() {
 
 const sampleDraft: BroadcastDraftPayload = {
   domainId: 'dom_1',
+  senderIdentityId: 'si_1',
   templateId: '',
   name: 'Weekly Issue #12',
   fromName: 'FastConnect Editorial',

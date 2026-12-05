@@ -25,6 +25,7 @@ import {
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '../../lib/api.js';
+import { SenderIdentitySelector } from './SenderIdentitiesSection.js';
 import { stripHtmlToText } from './VisualEmailEditor.js';
 import { TagMultiSelect, TagSingleSelect, useCentralTags } from './TagSelector.js';
 
@@ -39,8 +40,10 @@ export function SequencesSection() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [domainId, setDomainId] = useState('');
+  const [senderIdentityId, setSenderIdentityId] = useState('');
   const [fromName, setFromName] = useState('');
   const [fromEmail, setFromEmail] = useState('');
+  const [replyTo, setReplyTo] = useState('');
   const [enabled, setEnabled] = useState(false);
   const [allowReentry, setAllowReentry] = useState(false);
   const [exitOnUnsubscribe, setExitOnUnsubscribe] = useState(true);
@@ -52,7 +55,10 @@ export function SequencesSection() {
   const [enrollSubscriberId, setEnrollSubscriberId] = useState('');
 
   const sequencesQuery = useQuery({ queryKey: ['sequences'], queryFn: () => api.listSequences() });
-  const domainsQuery = useQuery({ queryKey: ['domains'], queryFn: () => api.listDomains() });
+  const senderIdentitiesQuery = useQuery({
+    queryKey: ['sender-identities'],
+    queryFn: () => api.listSenderIdentities(),
+  });
   const subscribersQuery = useQuery({
     queryKey: ['subscribers', 'enroll-picker'],
     queryFn: () => api.listSubscribers({ status: 'subscribed', pageSize: 100 }),
@@ -63,18 +69,26 @@ export function SequencesSection() {
     enabled: Boolean(enrollTarget),
   });
 
-  const verifiedDomains = (domainsQuery.data?.domains ?? []).filter(
-    (d) => Boolean(d.ownershipVerifiedAt) && d.sendingEnabled && !d.isSuspended
+  const allIdentities = senderIdentitiesQuery.data?.senderIdentities ?? [];
+  const availableIdentities = allIdentities.filter(
+    (si) =>
+      si.status === 'active' &&
+      si.verificationStatus === 'verified' &&
+      si.domainVerified &&
+      si.domainSendingEnabled &&
+      !si.domainSuspended
   );
 
   const openNew = () => {
-    const dom = verifiedDomains[0];
+    const first = availableIdentities[0];
     setEditingId(null);
     setName('');
     setDescription('');
-    setDomainId(dom?.id ?? '');
-    setFromName('');
-    setFromEmail(dom ? `hello@${dom.domainName}` : '');
+    setSenderIdentityId(first?.id ?? '');
+    setDomainId(first?.domainId ?? '');
+    setFromName(first?.name ?? '');
+    setFromEmail(first?.fromEmail ?? '');
+    setReplyTo(first?.replyToEmail ?? '');
     setEnabled(false);
     setAllowReentry(false);
     setExitOnUnsubscribe(true);
@@ -98,9 +112,11 @@ export function SequencesSection() {
     setEditingId(seq.id);
     setName(seq.name);
     setDescription(seq.description);
+    setSenderIdentityId(seq.senderIdentityId ?? '');
     setDomainId(seq.domainId ?? '');
     setFromName(seq.fromName);
     setFromEmail(seq.fromEmail ?? '');
+    setReplyTo(seq.replyTo ?? '');
     setEnabled(seq.enabled);
     setAllowReentry(seq.allowReentry);
     setExitOnUnsubscribe(seq.exitOnUnsubscribe);
@@ -113,9 +129,11 @@ export function SequencesSection() {
       const payload = {
         name,
         description,
+        senderIdentityId: senderIdentityId || null,
         domainId: domainId || null,
         fromName,
-        fromEmail: fromEmail || null,
+        ...(senderIdentityId ? { fromEmail: fromEmail || null } : {}),
+        replyTo: replyTo || null,
         enabled,
         allowReentry,
         exitOnUnsubscribe,
@@ -258,33 +276,57 @@ export function SequencesSection() {
           <p className="text-xs text-[var(--color-text-muted)]">
             Configure sender identity, drip delays, and personalized step emails.
           </p>
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="space-y-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">Sequence Name</label>
               <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. 5-Day Onboarding" />
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">Verified Sending Domain</label>
-              <select
-                value={domainId}
-                onChange={(e) => setDomainId(e.target.value)}
-                className="h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text)]"
-              >
-                <option value="">Select domain...</option>
-                {verifiedDomains.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.domainName}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">From Name</label>
-              <Input value={fromName} onChange={(e) => setFromName(e.target.value)} placeholder="FastConnect Team" />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">From Email</label>
-              <Input value={fromEmail} onChange={(e) => setFromEmail(e.target.value)} placeholder="hello@yourdomain.com" />
+
+            <SenderIdentitySelector
+              senderIdentityId={senderIdentityId || null}
+              legacyFromEmail={fromEmail}
+              legacyMigrationStatus={!senderIdentityId && fromEmail ? 'needs_review' : 'ok'}
+              onSelect={(identity) => {
+                if (!identity) {
+                  setSenderIdentityId('');
+                  setFromEmail('');
+                  return;
+                }
+                setSenderIdentityId(identity.id);
+                setDomainId(identity.domainId);
+                setFromName(identity.name);
+                setFromEmail(identity.fromEmail);
+                setReplyTo(identity.replyToEmail ?? '');
+              }}
+            />
+
+            <div className="grid gap-3 md:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">From Name</label>
+                <Input
+                  value={fromName}
+                  onChange={(e) => setFromName(e.target.value)}
+                  placeholder="FastConnect Team"
+                  disabled={!senderIdentityId}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
+                  From Email (Locked)
+                </label>
+                <Input value={fromEmail} disabled placeholder="Select identity above" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
+                  Reply-To (Optional)
+                </label>
+                <Input
+                  value={replyTo}
+                  onChange={(e) => setReplyTo(e.target.value)}
+                  placeholder="support@yourdomain.com"
+                  disabled={!senderIdentityId}
+                />
+              </div>
             </div>
           </div>
 

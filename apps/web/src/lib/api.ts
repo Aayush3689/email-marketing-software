@@ -24,6 +24,7 @@ import type {
   SegmentConditionGroup,
   SegmentConditionRule,
   SegmentItem,
+  SenderIdentityItem,
   SequenceEnrollmentItem,
   SubscriberRecord,
   SubscriberStatus,
@@ -311,6 +312,8 @@ export interface SubscriberProfileResponse {
 export interface CampaignItem {
   id: string;
   domainId: string;
+  senderIdentityId?: string | null | undefined;
+  senderMigrationStatus?: 'ok' | 'needs_review' | undefined;
   templateId: string;
   name: string;
   status: 'draft' | 'scheduled' | 'sending' | 'running' | 'paused' | 'completed' | 'cancelled' | 'failed';
@@ -725,6 +728,50 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  listSenderIdentities: () => apiFetch<{ senderIdentities: SenderIdentityItem[] }>('/v1/sender-identities'),
+  listAvailableSenderIdentities: () =>
+    apiFetch<{ senderIdentities: SenderIdentityItem[] }>('/v1/sender-identities/available'),
+  getSenderIdentity: (id: string) =>
+    apiFetch<{ senderIdentity: SenderIdentityItem }>(`/v1/sender-identities/${id}`),
+  createSenderIdentity: (body: {
+    domainId: string;
+    name: string;
+    fromEmail: string;
+    replyToEmail?: string | null | undefined;
+    requireMailboxVerification?: boolean | undefined;
+  }) =>
+    apiFetch<{ senderIdentity: SenderIdentityItem }>('/v1/sender-identities', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSenderIdentity: (
+    id: string,
+    body: {
+      name?: string | undefined;
+      replyToEmail?: string | null | undefined;
+      status?: 'active' | 'inactive' | undefined;
+    }
+  ) =>
+    apiFetch<{ senderIdentity: SenderIdentityItem }>(`/v1/sender-identities/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  activateSenderIdentity: (id: string) =>
+    apiFetch<{ senderIdentity: SenderIdentityItem }>(`/v1/sender-identities/${id}/activate`, {
+      method: 'POST',
+    }),
+  deactivateSenderIdentity: (id: string) =>
+    apiFetch<{ senderIdentity: SenderIdentityItem }>(`/v1/sender-identities/${id}/deactivate`, {
+      method: 'POST',
+    }),
+  validateSenderIdentity: (id: string) =>
+    apiFetch<{ valid: boolean; senderIdentity: SenderIdentityItem; reason: string | null }>(
+      `/v1/sender-identities/${id}/validate`,
+      { method: 'POST' }
+    ),
+  deleteSenderIdentity: (id: string) =>
+    apiFetch<void>(`/v1/sender-identities/${id}`, { method: 'DELETE' }),
+
   listCampaigns: () => apiFetch<{ campaigns: CampaignItem[] }>('/v1/campaigns'),
   getCampaign: (id: string) => apiFetch<{ campaign: CampaignItem }>(`/v1/campaigns/${id}`),
   duplicateCampaign: (id: string) =>
@@ -735,7 +782,8 @@ export const api = {
       body: JSON.stringify(spec),
     }),
   createCampaign: (body: {
-    domainId: string;
+    domainId?: string | undefined;
+    senderIdentityId?: string | null | undefined;
     templateId?: string | undefined;
     name: string;
     fromName?: string | undefined;

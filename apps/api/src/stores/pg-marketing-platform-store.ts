@@ -1348,6 +1348,8 @@ export class PgMarketingPlatformStore implements MarketingStore {
       id: String(r.id),
       organizationId: String(r.organization_id),
       domainId: String(r.domain_id),
+      senderIdentityId: (r.sender_identity_id as string | null) ?? null,
+      senderMigrationStatus: r.sender_migration_status === 'needs_review' ? 'needs_review' : 'ok',
       templateId: tf.templateId ?? (r.template_version_id ? String(r.template_version_id) : ''),
       name: String(r.name),
       status: r.status as CampaignRecord['status'],
@@ -1375,7 +1377,7 @@ export class PgMarketingPlatformStore implements MarketingStore {
 
   async listCampaigns(orgId: string): Promise<CampaignRecord[]> {
     const res = await this.pool.query(
-      `SELECT id::text, organization_id::text, domain_id::text, template_version_id::text, name,
+      `SELECT id::text, organization_id::text, domain_id::text, sender_identity_id::text, sender_migration_status, template_version_id::text, name,
               status, from_name, from_email, reply_to, subject, preview_text, html_body, text_body,
               blocks_json, audience_spec, timezone, scheduled_at, dispatched_at, completed_at,
               failure_reason, target_filter, stats_cache, created_at, updated_at
@@ -1393,6 +1395,8 @@ export class PgMarketingPlatformStore implements MarketingStore {
     fromName?: string | undefined;
     fromEmail?: string | null | undefined;
     replyTo?: string | null | undefined;
+    senderIdentityId?: string | null | undefined;
+    senderMigrationStatus?: 'ok' | 'needs_review' | undefined;
     subject?: string | null | undefined;
     previewText?: string | undefined;
     htmlBody?: string | null | undefined;
@@ -1453,11 +1457,11 @@ export class PgMarketingPlatformStore implements MarketingStore {
 
     const res = await this.pool.query(
       `INSERT INTO campaigns (
-         id, organization_id, domain_id, template_version_id, name, status,
+         id, organization_id, domain_id, sender_identity_id, sender_migration_status, template_version_id, name, status,
          from_name, from_email, reply_to, subject, preview_text, html_body, text_body,
          blocks_json, audience_spec, timezone, scheduled_at, target_filter, stats_cache
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16,$17,$18::jsonb,$19::jsonb)
-       RETURNING id::text, organization_id::text, domain_id::text, template_version_id::text, name,
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18,$19,$20::jsonb,$21::jsonb)
+       RETURNING id::text, organization_id::text, domain_id::text, sender_identity_id::text, sender_migration_status, template_version_id::text, name,
                  status, from_name, from_email, reply_to, subject, preview_text, html_body, text_body,
                  blocks_json, audience_spec, timezone, scheduled_at, dispatched_at, completed_at,
                  failure_reason, target_filter, stats_cache, created_at, updated_at`,
@@ -1465,6 +1469,8 @@ export class PgMarketingPlatformStore implements MarketingStore {
         id,
         input.organizationId,
         input.domainId,
+        input.senderIdentityId && UUID_RX.test(input.senderIdentityId) ? input.senderIdentityId : null,
+        input.senderMigrationStatus ?? 'ok',
         tvId,
         input.name,
         status,
@@ -1496,6 +1502,8 @@ export class PgMarketingPlatformStore implements MarketingStore {
       fromName: string;
       fromEmail: string | null;
       replyTo: string | null;
+      senderIdentityId: string | null;
+      senderMigrationStatus: 'ok' | 'needs_review';
       subject: string | null;
       previewText: string;
       htmlBody: string | null;
@@ -1547,9 +1555,11 @@ export class PgMarketingPlatformStore implements MarketingStore {
               scheduled_at = CASE WHEN $20::boolean THEN $21::timestamptz ELSE scheduled_at END,
               status = COALESCE($22, status),
               stats_cache = jsonb_set(COALESCE(stats_cache, '{}'::jsonb), '{targetCount}', to_jsonb($23::int)),
+              sender_identity_id = CASE WHEN $24::boolean THEN $25::uuid ELSE sender_identity_id END,
+              sender_migration_status = COALESCE($26, sender_migration_status),
               updated_at = NOW()
         WHERE organization_id = $1 AND id = $2
-       RETURNING id::text, organization_id::text, domain_id::text, template_version_id::text, name,
+       RETURNING id::text, organization_id::text, domain_id::text, sender_identity_id::text, sender_migration_status, template_version_id::text, name,
                  status, from_name, from_email, reply_to, subject, preview_text, html_body, text_body,
                  blocks_json, audience_spec, timezone, scheduled_at, dispatched_at, completed_at,
                  failure_reason, target_filter, stats_cache, created_at, updated_at`,
@@ -1577,6 +1587,9 @@ export class PgMarketingPlatformStore implements MarketingStore {
         patch.scheduledAt ?? null,
         patch.status ?? null,
         nextTargetCount,
+        patch.senderIdentityId !== undefined,
+        patch.senderIdentityId && UUID_RX.test(patch.senderIdentityId) ? patch.senderIdentityId : null,
+        patch.senderMigrationStatus ?? null,
       ]
     );
     return res.rows[0] ? this.mapCampaignRow(res.rows[0]) : null;
@@ -1594,6 +1607,8 @@ export class PgMarketingPlatformStore implements MarketingStore {
       ...(existing.fromName ? { fromName: existing.fromName } : {}),
       fromEmail: existing.fromEmail ?? null,
       replyTo: existing.replyTo ?? null,
+      senderIdentityId: existing.senderIdentityId ?? null,
+      senderMigrationStatus: existing.senderMigrationStatus ?? 'ok',
       subject: existing.subject ?? null,
       ...(existing.previewText ? { previewText: existing.previewText } : {}),
       htmlBody: existing.htmlBody ?? null,
@@ -1626,7 +1641,7 @@ export class PgMarketingPlatformStore implements MarketingStore {
               dispatched_at = CASE WHEN $3 IN ('running', 'sending') THEN COALESCE(dispatched_at, NOW()) ELSE dispatched_at END,
               updated_at = NOW()
         WHERE organization_id = $1 AND id = $2
-       RETURNING id::text, organization_id::text, domain_id::text, template_version_id::text, name,
+       RETURNING id::text, organization_id::text, domain_id::text, sender_identity_id::text, sender_migration_status, template_version_id::text, name,
                  status, from_name, from_email, reply_to, subject, preview_text, html_body, text_body,
                  blocks_json, audience_spec, timezone, scheduled_at, dispatched_at, completed_at,
                  failure_reason, target_filter, stats_cache, created_at, updated_at`,
@@ -1649,7 +1664,7 @@ export class PgMarketingPlatformStore implements MarketingStore {
               ),
               updated_at = NOW()
         WHERE organization_id = $1 AND id = $2
-       RETURNING id::text, organization_id::text, domain_id::text, template_version_id::text, name,
+       RETURNING id::text, organization_id::text, domain_id::text, sender_identity_id::text, sender_migration_status, template_version_id::text, name,
                  status, from_name, from_email, reply_to, subject, preview_text, html_body, text_body,
                  blocks_json, audience_spec, timezone, scheduled_at, dispatched_at, completed_at,
                  failure_reason, target_filter, stats_cache, created_at, updated_at`,
@@ -1791,10 +1806,10 @@ export class PgMarketingPlatformStore implements MarketingStore {
 
   async listDueScheduledCampaigns(): Promise<CampaignRecord[]> {
     const res = await this.pool.query(
-      `SELECT id::text, organization_id::text, domain_id::text, template_version_id::text, name,
+      `SELECT id::text, organization_id::text, domain_id::text, sender_identity_id::text, sender_migration_status, template_version_id::text, name,
               status, from_name, from_email, reply_to, subject, preview_text, html_body, text_body,
               blocks_json, audience_spec, timezone, scheduled_at, dispatched_at, completed_at,
-              failure_reason, target_filter, stats_cache, created_at
+              failure_reason, target_filter, stats_cache, created_at, updated_at
          FROM campaigns
         WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= NOW()
         LIMIT 20`
@@ -1881,7 +1896,7 @@ export class PgMarketingPlatformStore implements MarketingStore {
   // =========================================================================
   async listSequences(orgId: string): Promise<EmailSequenceItem[]> {
     const seqRes = await this.pool.query(
-      `SELECT s.id::text, s.organization_id::text, s.domain_id::text, s.name, s.description, s.from_name,
+      `SELECT s.id::text, s.organization_id::text, s.domain_id::text, s.sender_identity_id::text, s.name, s.description, s.from_name,
               s.from_email, s.reply_to, s.enabled, s.allow_reentry, s.exit_on_unsubscribe, s.created_at, s.updated_at,
               (SELECT COUNT(*)::int FROM sequence_enrollments e WHERE e.sequence_id = s.id AND e.status = 'active') AS enrolled_cnt
          FROM email_sequences s WHERE s.organization_id = $1 ORDER BY s.created_at DESC`,
@@ -1916,6 +1931,7 @@ export class PgMarketingPlatformStore implements MarketingStore {
       id: r.id,
       organizationId: r.organization_id,
       domainId: r.domain_id ?? null,
+      senderIdentityId: r.sender_identity_id ?? null,
       name: r.name,
       description: r.description ?? '',
       fromName: r.from_name ?? '',
@@ -1937,12 +1953,13 @@ export class PgMarketingPlatformStore implements MarketingStore {
     try {
       await client.query('BEGIN');
       await client.query(
-        `INSERT INTO email_sequences (id, organization_id, domain_id, name, description, from_name, from_email, reply_to, enabled, allow_reentry, exit_on_unsubscribe)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        `INSERT INTO email_sequences (id, organization_id, domain_id, sender_identity_id, name, description, from_name, from_email, reply_to, enabled, allow_reentry, exit_on_unsubscribe)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
         [
           id,
           orgId,
           input.domainId && UUID_RX.test(input.domainId) ? input.domainId : null,
+          input.senderIdentityId && UUID_RX.test(input.senderIdentityId) ? input.senderIdentityId : null,
           input.name,
           input.description ?? '',
           input.fromName ?? '',
@@ -2004,6 +2021,7 @@ export class PgMarketingPlatformStore implements MarketingStore {
                 enabled = COALESCE($11, enabled),
                 allow_reentry = COALESCE($12, allow_reentry),
                 exit_on_unsubscribe = COALESCE($13, exit_on_unsubscribe),
+                sender_identity_id = CASE WHEN $14::boolean THEN $15::uuid ELSE sender_identity_id END,
                 updated_at = NOW()
           WHERE organization_id = $1 AND id = $2`,
         [
@@ -2020,6 +2038,8 @@ export class PgMarketingPlatformStore implements MarketingStore {
           patch.enabled ?? null,
           patch.allowReentry ?? null,
           patch.exitOnUnsubscribe ?? null,
+          patch.senderIdentityId !== undefined,
+          patch.senderIdentityId && UUID_RX.test(patch.senderIdentityId) ? patch.senderIdentityId : null,
         ]
       );
       if ((upd.rowCount ?? 0) === 0) {
@@ -2724,6 +2744,7 @@ export async function runMarketingBackgroundTick(params: {
   sendSequenceStepEmail: (input: {
     organizationId: string;
     domainId: string;
+    senderIdentityId: string | null;
     fromName: string;
     fromEmail: string | null;
     replyTo: string | null;
@@ -2762,6 +2783,7 @@ export async function runMarketingBackgroundTick(params: {
     subscriber_id: string;
     current_step_index: number;
     domain_id: string | null;
+    sender_identity_id: string | null;
     from_name: string;
     from_email: string | null;
     reply_to: string | null;
@@ -2770,7 +2792,7 @@ export async function runMarketingBackgroundTick(params: {
     sub_status: string;
   }>(
     `SELECT se.id::text AS enrollment_id, se.organization_id::text, se.sequence_id::text, se.subscriber_id::text,
-            se.current_step_index, s.domain_id::text, s.from_name, s.from_email, s.reply_to, s.exit_on_unsubscribe,
+            se.current_step_index, s.domain_id::text, s.sender_identity_id::text, s.from_name, s.from_email, s.reply_to, s.exit_on_unsubscribe,
             c.email::text AS sub_email, c.status AS sub_status
        FROM sequence_enrollments se
        JOIN email_sequences s ON s.id = se.sequence_id
@@ -2804,6 +2826,7 @@ export async function runMarketingBackgroundTick(params: {
       await params.sendSequenceStepEmail({
         organizationId: row.organization_id,
         domainId: row.domain_id,
+        senderIdentityId: row.sender_identity_id,
         fromName: row.from_name,
         fromEmail: row.from_email,
         replyTo: row.reply_to,
