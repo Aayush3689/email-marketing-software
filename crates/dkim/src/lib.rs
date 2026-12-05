@@ -508,22 +508,20 @@ impl DkimKeyRing {
     /// Returns active selector names keyed by normalized domain.
     #[must_use]
     pub fn active_selectors_by_domain(&self) -> HashMap<String, Vec<String>> {
-        self.keys_by_domain
-            .read()
-            .ok()
-            .map(|g| {
-                g.iter()
-                    .map(|(dom, keys)| {
-                        let active_selectors = keys
-                            .iter()
-                            .filter(|k| k.status == DkimKeyStatus::Active)
-                            .map(|k| k.selector.clone())
-                            .collect();
-                        (dom.clone(), active_selectors)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        if let Ok(g) = self.keys_by_domain.read() {
+            g.iter()
+                .map(|(dom, keys)| {
+                    let active_selectors = keys
+                        .iter()
+                        .filter(|k| k.status == DkimKeyStatus::Active)
+                        .map(|k| k.selector.clone())
+                        .collect();
+                    (dom.clone(), active_selectors)
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        }
     }
 }
 
