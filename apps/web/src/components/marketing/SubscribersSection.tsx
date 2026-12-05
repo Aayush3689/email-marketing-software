@@ -20,7 +20,7 @@ import {
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '../../lib/api.js';
-import { invalidateAllTagDependents } from './TagSelector.js';
+import { invalidateAllTagDependents, useCentralTags } from './TagSelector.js';
 
 const STATUS_TONE: Record<SubscriberStatus, 'success' | 'neutral' | 'danger' | 'warning'> = {
   subscribed: 'success',
@@ -60,11 +60,12 @@ export function SubscribersSection({
   const [sidebarBusy, setSidebarBusy] = useState(false);
 
   // Add subscriber dialog
+  const { tags: centralTags } = useCentralTags();
   const [addOpen, setAddOpen] = useState(false);
   const [newEmail, setNewEmail] = useState('');
   const [newFirst, setNewFirst] = useState('');
   const [newLast, setNewLast] = useState('');
-  const [newTags, setNewTags] = useState('');
+  const [newTagNames, setNewTagNames] = useState<string[]>([]);
   const [newSource, setNewSource] = useState('manual_console');
   const [newAttrsText, setNewAttrsText] = useState('');
 
@@ -121,10 +122,7 @@ export function SubscribersSection({
         email: newEmail.trim(),
         firstName: newFirst.trim(),
         lastName: newLast.trim(),
-        tags: newTags
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean),
+        tags: newTagNames,
         attributes: attrs,
         consentSource: newSource.trim() || 'manual_console',
       });
@@ -134,7 +132,7 @@ export function SubscribersSection({
       setNewEmail('');
       setNewFirst('');
       setNewLast('');
-      setNewTags('');
+      setNewTagNames([]);
       setNewAttrsText('');
       setAddOpen(false);
       await invalidateAudience();
@@ -943,9 +941,50 @@ export function SubscribersSection({
               <Input value={newLast} onChange={(e) => setNewLast(e.target.value)} placeholder="Rivera" />
             </div>
           </div>
-          <div className="space-y-1">
-            <label className="font-medium">Tags (comma-separated)</label>
-            <Input value={newTags} onChange={(e) => setNewTags(e.target.value)} placeholder="Newsletter, Customer" />
+          <div className="space-y-1.5">
+            <label className="font-medium">Tags</label>
+            <select
+              aria-label="Choose tags for subscriber"
+              value=""
+              onChange={(e) => {
+                const chosen = e.target.value;
+                if (chosen && !newTagNames.includes(chosen)) {
+                  setNewTagNames((prev) => [...prev, chosen]);
+                }
+              }}
+              className="h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 text-xs text-[var(--color-text)]"
+            >
+              <option value="">
+                {centralTags.length === 0 ? 'No tags created yet (create in Audience -> Tags)' : 'Select a tag to add...'}
+              </option>
+              {centralTags
+                .filter((t) => !newTagNames.includes(t.name))
+                .map((t) => (
+                  <option key={t.id} value={t.name}>
+                    {t.name} ({t.subscriberCount})
+                  </option>
+                ))}
+            </select>
+            {newTagNames.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {newTagNames.map((tagName) => (
+                  <span
+                    key={tagName}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--color-brand)] bg-[var(--color-brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-brand)]"
+                  >
+                    {tagName}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${tagName}`}
+                      onClick={() => setNewTagNames((prev) => prev.filter((x) => x !== tagName))}
+                      className="cursor-pointer hover:opacity-75"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
           <div className="space-y-1">
             <label className="font-medium">Consent Source *</label>

@@ -171,12 +171,26 @@ export function renderPersonalizedContent(
   template: string,
   vars: Record<string, string | number | boolean | null | undefined>
 ): string {
+  const normalizedVars = new Map<string, string>();
+  for (const [k, v] of Object.entries(vars)) {
+    if (v === undefined || v === null) continue;
+    const str = String(v).trim();
+    if (str.length === 0) continue;
+    normalizedVars.set(k.toLowerCase(), str);
+    normalizedVars.set(k.toLowerCase().replaceAll('_', '').replaceAll(' ', ''), str);
+  }
+
   return template.replace(
-    /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*\|\s*(?:fallback|default)\s*:\s*(?:"([^"]*)"|'([^']*)'))?\s*\}\}/g,
+    /\{\{\s*([a-zA-Z0-9_.\s-]+?)(?:\s*\|\s*(?:fallback|default)\s*:\s*(?:"([^"]*)"|'([^']*)'))?\s*\}\}/g,
     (_m, rawKey: string, dqFallback?: string, sqFallback?: string) => {
-      const val = vars[rawKey];
-      const strVal = val !== undefined && val !== null ? String(val).trim() : '';
-      if (strVal.length > 0) return strVal;
+      const trimmedKey = rawKey.trim();
+      const directVal = vars[trimmedKey];
+      const directStr = directVal !== undefined && directVal !== null ? String(directVal).trim() : '';
+      if (directStr.length > 0) return directStr;
+      const norm =
+        normalizedVars.get(trimmedKey.toLowerCase()) ??
+        normalizedVars.get(trimmedKey.toLowerCase().replaceAll('_', '').replaceAll(' ', ''));
+      if (norm && norm.length > 0) return norm;
       return dqFallback ?? sqFallback ?? '';
     }
   );
@@ -186,11 +200,20 @@ export function buildSubscriberVarMap(
   sub: Pick<SubscriberRecord, 'email' | 'firstName' | 'lastName' | 'attributes'>,
   extra?: Record<string, string>
 ): Record<string, string> {
+  const first = sub.firstName || '';
+  const last = sub.lastName || '';
+  const full = [first, last].filter(Boolean).join(' ').trim();
   const vars: Record<string, string> = {
     email: sub.email,
-    firstName: sub.firstName || '',
-    lastName: sub.lastName || '',
-    fullName: [sub.firstName, sub.lastName].filter(Boolean).join(' ').trim(),
+    firstName: first,
+    first_name: first,
+    firstname: first,
+    lastName: last,
+    last_name: last,
+    lastname: last,
+    fullName: full,
+    full_name: full,
+    fullname: full,
     ...(extra ?? {}),
   };
   for (const [k, v] of Object.entries(sub.attributes ?? {})) {

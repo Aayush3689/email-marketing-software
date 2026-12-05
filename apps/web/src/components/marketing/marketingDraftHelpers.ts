@@ -214,9 +214,22 @@ export function compileClientBlocks(
 }
 
 export function renderLocalPersonalization(content: string, vars: Record<string, string>): string {
-  return content.replace(/\{\{\s*([a-zA-Z0-9_]+)(?:\s*\|\s*fallback:\s*["']([^"']*)["'])?\s*\}\}/g, (_m, key: string, fb?: string) => {
-    const val = vars[key];
-    if (val !== undefined && val !== '') return val;
-    return fb ?? '';
-  });
+  const normalized = new Map<string, string>();
+  for (const [k, v] of Object.entries(vars)) {
+    if (!v) continue;
+    normalized.set(k.toLowerCase(), v);
+    normalized.set(k.toLowerCase().replaceAll('_', '').replaceAll(' ', ''), v);
+  }
+  return content.replace(
+    /\{\{\s*([a-zA-Z0-9_.\s-]+?)(?:\s*\|\s*(?:fallback|default):\s*["']([^"']*)["'])?\s*\}\}/g,
+    (_m, key: string, fb?: string) => {
+      const trimmed = key.trim();
+      const val =
+        vars[trimmed] ??
+        normalized.get(trimmed.toLowerCase()) ??
+        normalized.get(trimmed.toLowerCase().replaceAll('_', '').replaceAll(' ', ''));
+      if (val !== undefined && val !== '') return val;
+      return fb ?? '';
+    }
+  );
 }

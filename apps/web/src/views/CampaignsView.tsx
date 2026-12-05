@@ -114,7 +114,7 @@ export function CampaignsView() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-[var(--color-text)]">
-            Audience &amp; Email Marketing
+            Audience &amp; Broadcasts
           </h1>
           <p className="mt-1 text-sm text-[var(--color-text-muted)]">
             One unified subscriber audience organized by central tags, custom fields, and dynamic segments — powering broadcasts, drip sequences, visual automations, and growth forms.
@@ -195,7 +195,7 @@ export function CampaignsView() {
           <Users className="h-4 w-4" /> Audience
         </button>
         <button type="button" onClick={() => setSection('marketing')} className={topNavTabClass(section === 'marketing')}>
-          <Mail className="h-4 w-4" /> Email Marketing
+          <Mail className="h-4 w-4" /> Broadcast
         </button>
         <button type="button" onClick={() => setSection('automations')} className={topNavTabClass(section === 'automations')}>
           <Workflow className="h-4 w-4" /> Automations

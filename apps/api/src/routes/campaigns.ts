@@ -31,6 +31,7 @@ import { requireAuth, requireOrgRole } from '../auth/security.js';
 import { AppError } from '../middleware/error-handler.js';
 import {
   type ActivityLookup,
+  buildSubscriberVarMap,
   compileBlocksToHtmlAndText,
   evaluateSegmentForSubscriber,
   htmlToPlainText,
@@ -2131,6 +2132,17 @@ export function createMarketingRouter(deps: {
     const subject = `[TEST] ${c.subject || tplVer?.subject || c.name}`;
     const htmlBody = c.htmlBody || tplVer?.htmlBody || `<p>${c.name}</p>`;
     const textBody = c.textBody || tplVer?.textBody || htmlToPlainText(htmlBody);
+    const contacts = await deps.store.listContacts(req.auth!.orgId!);
+    const matchedSub = contacts.find((s) => s.email.toLowerCase() === body.toEmail.toLowerCase());
+    const testVars = matchedSub
+      ? buildSubscriberVarMap({
+          email: matchedSub.email,
+          firstName: matchedSub.firstName,
+          lastName: matchedSub.lastName,
+          attributes: matchedSub.attributes ?? {},
+        })
+      : { firstName: 'Preview', first_name: 'Preview', lastName: 'User', last_name: 'User', email: body.toEmail };
+
     await deps.onSendTestEmail({
       organizationId: req.auth!.orgId!,
       domainId: domain.id,
@@ -2138,9 +2150,9 @@ export function createMarketingRouter(deps: {
       fromName: c.fromName || domain.domainName,
       fromEmail,
       replyTo: c.replyTo ?? null,
-      subject: renderTemplateString(subject, { firstName: 'Preview', lastName: 'User', email: body.toEmail }),
-      htmlBody: sanitizeMarketingHtml(renderTemplateString(htmlBody, { firstName: 'Preview', lastName: 'User', email: body.toEmail })),
-      textBody: renderTemplateString(textBody, { firstName: 'Preview', lastName: 'User', email: body.toEmail }),
+      subject: renderTemplateString(subject, testVars),
+      htmlBody: sanitizeMarketingHtml(renderTemplateString(htmlBody, testVars)),
+      textBody: renderTemplateString(textBody, testVars),
     });
     res.json({ sent: true, toEmail: body.toEmail });
   });

@@ -101,7 +101,7 @@ function DashboardShell() {
       <aside
         className={`${
           mobileNavOpen ? 'flex' : 'hidden'
-        } w-full md:w-60 shrink-0 flex-col justify-between border-b md:border-b-0 md:border-r border-[var(--color-border)] bg-[var(--color-surface)] p-4 md:flex`}
+        } w-full md:w-60 md:sticky md:top-0 md:h-screen md:overflow-y-auto shrink-0 flex-col justify-between border-b md:border-b-0 md:border-r border-[var(--color-border)] bg-[var(--color-surface)] p-4 md:flex`}
       >
         <div className="space-y-6">
           <div className="flex items-center gap-2.5 px-1">
