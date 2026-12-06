@@ -1523,6 +1523,13 @@ export class PgMailboxStore implements MailboxStore {
     forwardToAddress: string;
     keepLocalCopy: boolean;
   }): Promise<ForwardingRuleRecord> {
+    const ownerCheck = await this.pool.query(
+      `SELECT 1 FROM mailboxes WHERE organization_id = $1 AND id = $2 LIMIT 1`,
+      [input.organizationId, input.mailboxId]
+    );
+    if ((ownerCheck.rowCount ?? 0) === 0) {
+      throw new AppError(404, 'NOT_FOUND', 'Mailbox not found');
+    }
     const id = uuidv7();
     const fwd = input.forwardToAddress.trim().toLowerCase();
     await this.pool.query(
@@ -1538,6 +1545,31 @@ export class PgMailboxStore implements MailboxStore {
       keepLocalCopy: input.keepLocalCopy,
       isActive: true,
     };
+  }
+
+  async deleteAlias(organizationId: string, aliasId: string): Promise<boolean> {
+    const res = await this.pool.query(
+      `DELETE FROM mailbox_aliases a
+        USING domains d
+        WHERE a.domain_id = d.id
+          AND d.organization_id = $1
+          AND a.id = $2`,
+      [organizationId, aliasId]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async deleteForwardingRule(organizationId: string, mailboxId: string, ruleId: string): Promise<boolean> {
+    const res = await this.pool.query(
+      `DELETE FROM mailbox_forwarding_rules f
+        USING mailboxes m
+        WHERE f.mailbox_id = m.id
+          AND m.organization_id = $1
+          AND f.mailbox_id = $2
+          AND f.id = $3`,
+      [organizationId, mailboxId, ruleId]
+    );
+    return (res.rowCount ?? 0) > 0;
   }
 }
 

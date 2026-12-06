@@ -215,6 +215,25 @@ export function compileClientBlocks(
   };
 }
 
+function extractFallbackValue(rawFallback?: string): string {
+  if (!rawFallback) return '';
+  const trimmed = rawFallback.trim();
+  for (const [open, close] of [
+    ['"', '"'],
+    ["'", "'"],
+    ['&quot;', '&quot;'],
+    ['&#39;', '&#39;'],
+    ['&#039;', '&#039;'],
+    ['&#x27;', '&#x27;'],
+    ['&apos;', '&apos;'],
+  ] as const) {
+    if (trimmed.startsWith(open) && trimmed.endsWith(close) && trimmed.length >= open.length + close.length) {
+      return trimmed.slice(open.length, trimmed.length - close.length);
+    }
+  }
+  return trimmed;
+}
+
 export function renderLocalPersonalization(content: string, vars: Record<string, string>): string {
   const normalized = new Map<string, string>();
   for (const [k, v] of Object.entries(vars)) {
@@ -223,15 +242,15 @@ export function renderLocalPersonalization(content: string, vars: Record<string,
     normalized.set(k.toLowerCase().replaceAll('_', '').replaceAll(' ', ''), v);
   }
   return content.replace(
-    /\{\{\s*([a-zA-Z0-9_.\s-]+?)(?:\s*\|\s*(?:fallback|default):\s*["']([^"']*)["'])?\s*\}\}/g,
-    (_m, key: string, fb?: string) => {
+    /\{\{\s*([a-zA-Z0-9_.\s-]+?)(?:\s*\|\s*(?:fallback|default)\s*:\s*((?:"[^"]*"|'[^']*'|&quot;[\s\S]*?&quot;|(?:&#0*39;|&#x0*27;|&apos;)[\s\S]*?(?:&#0*39;|&#x0*27;|&apos;)|[^}\s][^}]*)))?\s*\}\}/g,
+    (_m, key: string, rawFallback?: string) => {
       const trimmed = key.trim();
       const val =
         vars[trimmed] ??
         normalized.get(trimmed.toLowerCase()) ??
         normalized.get(trimmed.toLowerCase().replaceAll('_', '').replaceAll(' ', ''));
       if (val !== undefined && val !== '') return val;
-      return fb ?? '';
+      return extractFallbackValue(rawFallback);
     }
   );
 }

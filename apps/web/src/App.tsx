@@ -4,6 +4,7 @@ import {
   BarChart3,
   CreditCard,
   Globe,
+  Inbox,
   KeyRound,
   LogOut,
   MailCheck,
@@ -22,6 +23,7 @@ import { AuthScreen } from './views/AuthScreen.js';
 import { CampaignsView } from './views/CampaignsView.js';
 import { CredentialsView } from './views/CredentialsView.js';
 import { DomainsView } from './views/DomainsView.js';
+import { MailboxesView } from './views/MailboxesView.js';
 import { OverviewView } from './views/OverviewView.js';
 import { WebhooksBillingView } from './views/WebhooksBillingView.js';
 
@@ -37,6 +39,7 @@ const queryClient = new QueryClient({
 const NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: BarChart3, end: true },
   { to: '/domains', label: 'Domains & DNS', icon: Globe, end: false },
+  { to: '/mailboxes', label: 'Mailboxes', icon: Inbox, end: false },
   { to: '/credentials', label: 'API & SMTP Keys', icon: KeyRound, end: false },
   { to: '/campaigns', label: 'Marketing & Audience', icon: Megaphone, end: false },
   { to: '/webhooks', label: 'Webhooks & Events', icon: Webhook, end: false },
@@ -169,6 +172,7 @@ function DashboardShell() {
           <Routes>
             <Route path="/" element={<OverviewView />} />
             <Route path="/domains" element={<DomainsView />} />
+            <Route path="/mailboxes" element={<MailboxesView />} />
             <Route path="/credentials" element={<CredentialsView />} />
             <Route path="/campaigns" element={<CampaignsView />} />
             <Route path="/webhooks" element={<WebhooksBillingView mode="webhooks" />} />

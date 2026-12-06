@@ -1,8 +1,9 @@
 import { AppSwitch, Badge, Button, Input } from '@mail/ui';
-import { Inbox, Info, Lock, ShieldCheck } from 'lucide-react';
+import { Info, Lock, ShieldCheck } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { api, type DomainDetailResponse, type DomainUpdatePatch } from '../../lib/api.js';
+import { MailboxManager } from '../mailboxes/MailboxManager.js';
 import { DnsStateBadge, formatShortTimestamp } from './DomainStatusBadge.js';
 
 function formatBytes(bytes: number): string {
@@ -74,42 +75,7 @@ export function DomainHostingTab({
         </div>
       </div>
 
-      <div className="rounded-md border border-[var(--color-border)]">
-        <div className="flex items-center justify-between border-b border-[var(--color-border)] px-3 py-2 text-xs font-medium">
-          <span className="flex items-center gap-1.5">
-            <Inbox className="h-3.5 w-3.5" /> Mailboxes for {domain.domainName}
-          </span>
-          <span className="text-[11px] text-[var(--color-text-muted)]">
-            Managed via <code className="font-mono">/v1/mailboxes</code> &amp; accessed at Webmail
-          </span>
-        </div>
-        {!hosting || hosting.mailboxes.length === 0 ? (
-          <div className="p-4 text-xs text-[var(--color-text-muted)]">
-            No mailboxes created on {domain.domainName} yet. Create mailboxes via <code className="font-mono">POST /v1/mailboxes</code> with catch-all or forwarding rules as needed.
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--color-border)]">
-            {hosting.mailboxes.map((mb) => (
-              <div key={mb.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                <div>
-                  <span className="font-mono font-medium text-[var(--color-text)]">{mb.emailAddress}</span>
-                  {mb.isCatchAll && (
-                    <Badge tone="brand" className="ml-2">
-                      Catch-All
-                    </Badge>
-                  )}
-                </div>
-                <div className="flex items-center gap-3 text-[11px] text-[var(--color-text-muted)]">
-                  <span>
-                    {formatBytes(mb.usedBytes)} / {formatBytes(mb.quotaBytes)}
-                  </span>
-                  <Badge tone={mb.status === 'active' ? 'success' : 'danger'}>{mb.status}</Badge>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <MailboxManager fixedDomain={domain} />
     </div>
   );
 }

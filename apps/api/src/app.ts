@@ -158,7 +158,14 @@ export function createApp(deps: AppDependencies): Express {
     );
   }
   if (deps.jwtSecret && deps.mailboxStore) {
-    app.use('/v1', createMailboxesRouter({ store: deps.mailboxStore, jwtSecret: deps.jwtSecret }));
+    app.use(
+      '/v1',
+      createMailboxesRouter({
+        store: deps.mailboxStore,
+        jwtSecret: deps.jwtSecret,
+        ...(deps.domainStore ? { domainStore: deps.domainStore } : {}),
+      })
+    );
   }
   if (deps.jwtSecret && deps.credentialsStore) {
     app.use(

@@ -113,5 +113,15 @@ describe('Broadcast draft recovery & editor helpers', () => {
       }),
       'Hi there (Pro)'
     );
+
+    const compiledWithFallback = compileClientBlocks([
+      { id: 'h1', type: 'heading', props: { text: 'Welcome, {{firstName | fallback: "friend"}}', level: 'h1' } },
+    ]);
+    assert.ok(
+      renderLocalPersonalization(compiledWithFallback.htmlBody, { firstName: 'Aayush' }).includes('Welcome, Aayush')
+    );
+    assert.ok(
+      renderLocalPersonalization(compiledWithFallback.htmlBody, { firstName: '' }).includes('Welcome, friend')
+    );
   });
 });

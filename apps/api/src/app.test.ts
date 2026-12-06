@@ -177,8 +177,72 @@ describe('@mail/api', () => {
       }),
     });
     assert.equal(mbRes.status, 201);
-    const mbJson = (await mbRes.json()) as { mailbox: { emailAddress: string } };
+    const mbJson = (await mbRes.json()) as { mailbox: { id: string; emailAddress: string } };
     assert.equal(mbJson.mailbox.emailAddress, 'support@acme.test');
+
+    // Forwarding rule + alias CRUD + hostingEnabled enforcement
+    const fwdCreate = await fetch(`${baseUrl}/v1/mailboxes/${mbJson.mailbox.id}/forwarding`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${ref1Json.accessToken}`,
+      },
+      body: JSON.stringify({ forwardToAddress: 'owner@acme.test', keepLocalCopy: true }),
+    });
+    assert.equal(fwdCreate.status, 201);
+    const { rule: fwdRule } = (await fwdCreate.json()) as { rule: { id: string } };
+
+    const fwdDel = await fetch(`${baseUrl}/v1/mailboxes/${mbJson.mailbox.id}/forwarding/${fwdRule.id}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${ref1Json.accessToken}` },
+    });
+    assert.equal(fwdDel.status, 204);
+
+    const aliasCreate = await fetch(`${baseUrl}/v1/aliases`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${ref1Json.accessToken}`,
+      },
+      body: JSON.stringify({
+        domainId: domJson.domain.id,
+        sourceAddress: 'sales@acme.test',
+        destinationAddresses: ['support@acme.test'],
+      }),
+    });
+    assert.equal(aliasCreate.status, 201);
+    const { alias: createdAlias } = (await aliasCreate.json()) as { alias: { id: string } };
+
+    const aliasDel = await fetch(`${baseUrl}/v1/aliases/${createdAlias.id}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${ref1Json.accessToken}` },
+    });
+    assert.equal(aliasDel.status, 204);
+
+    const noHostDomRes = await fetch(`${baseUrl}/v1/domains`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${ref1Json.accessToken}`,
+      },
+      body: JSON.stringify({ domainName: 'sendonly.test', hostingEnabled: false, sendingEnabled: true }),
+    });
+    assert.equal(noHostDomRes.status, 201);
+    const { domain: noHostDom } = (await noHostDomRes.json()) as { domain: { id: string } };
+    const noHostMbRes = await fetch(`${baseUrl}/v1/mailboxes`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${ref1Json.accessToken}`,
+      },
+      body: JSON.stringify({
+        domainId: noHostDom.id,
+        localPart: 'blocked',
+        password: 'MailboxPassword123!',
+      }),
+    });
+    assert.equal(noHostMbRes.status, 400);
+    assert.equal(((await noHostMbRes.json()) as { error: { code: string } }).error.code, 'HOSTING_DISABLED');
   });
 
   it('requires authenticated mk_live API key + verified domain on POST /v1/emails and blocks CRLF injection', async () => {

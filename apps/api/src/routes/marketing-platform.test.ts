@@ -10,6 +10,7 @@ import { InMemoryCredentialsStore } from './credentials.js';
 import { InMemoryDomainStore } from './domains.js';
 import { InMemoryMailboxStore } from './mailboxes.js';
 import { InMemoryWebhookStore } from './webhooks.js';
+import { compileBlocksToHtmlAndText, renderPersonalizedContent } from '../services/marketing-engine.js';
 
 describe('Kit-Inspired Email Marketing Platform API', () => {
   const logger = new StructuredLogger('marketing-platform-test');
@@ -631,5 +632,24 @@ describe('Kit-Inspired Email Marketing Platform API', () => {
     });
     assert.equal(lockedPatch.status, 409);
     assert.equal(((await lockedPatch.json()) as { error: { code: string } }).error.code, 'CAMPAIGN_LOCKED');
+  });
+
+  it('renders personalization fallback tokens cleanly inside HTML-escaped block emails', () => {
+    const compiled = compileBlocksToHtmlAndText([
+      { id: 'h1', type: 'heading', props: { text: 'Welcome, {{firstName | fallback: "friend"}}', level: 'h1' } },
+      { id: 'p1', type: 'text', props: { text: "Hey {{first_name | fallback: 'there'}}, check this out." } },
+    ]);
+    assert.ok(compiled.htmlBody.includes('&quot;friend&quot;'));
+    const personalizedHtml = renderPersonalizedContent(compiled.htmlBody, {
+      firstName: 'Aayush',
+      first_name: 'Aayush',
+    });
+    assert.ok(personalizedHtml.includes('Welcome, Aayush'));
+    assert.ok(personalizedHtml.includes('Hey Aayush, check this out.'));
+    assert.equal(personalizedHtml.includes('{{firstName'), false);
+
+    const fallbackHtml = renderPersonalizedContent(compiled.htmlBody, { firstName: '', first_name: '' });
+    assert.ok(fallbackHtml.includes('Welcome, friend'));
+    assert.ok(fallbackHtml.includes('Hey there, check this out.'));
   });
 });

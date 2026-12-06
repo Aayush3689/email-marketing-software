@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { hashPasswordArgon2id, requireAuth, requireOrgRole } from '../auth/security.js';
 import { AppError } from '../middleware/error-handler.js';
+import type { DomainStore } from './domains.js';
 
 export interface MailboxRecord {
   id: string;
@@ -63,6 +64,7 @@ export interface MailboxStore {
     sourceAddress: string;
     destinationAddresses: string[];
   }): Promise<AliasRecord>;
+  deleteAlias(organizationId: string, aliasId: string): Promise<boolean>;
   listForwardingRules(organizationId: string, mailboxId: string): Promise<ForwardingRuleRecord[]>;
   createForwardingRule(input: {
     organizationId: string;
@@ -70,6 +72,7 @@ export interface MailboxStore {
     forwardToAddress: string;
     keepLocalCopy: boolean;
   }): Promise<ForwardingRuleRecord>;
+  deleteForwardingRule(organizationId: string, mailboxId: string, ruleId: string): Promise<boolean>;
 }
 
 export class InMemoryMailboxStore implements MailboxStore {
@@ -188,13 +191,30 @@ export class InMemoryMailboxStore implements MailboxStore {
     this.forwards.set(rec.id, rec);
     return rec;
   }
+
+  async deleteAlias(organizationId: string, aliasId: string): Promise<boolean> {
+    const found = this.aliases.get(aliasId);
+    if (!found || found.organizationId !== organizationId) return false;
+    this.aliases.delete(aliasId);
+    return true;
+  }
+
+  async deleteForwardingRule(organizationId: string, mailboxId: string, ruleId: string): Promise<boolean> {
+    const found = this.forwards.get(ruleId);
+    if (!found || found.organizationId !== organizationId || found.mailboxId !== mailboxId) return false;
+    this.forwards.delete(ruleId);
+    return true;
+  }
 }
 
 const createMailboxSchema = z.object({
   domainId: z.string().min(1),
-  domainName: z.string().min(3),
-  localPart: z.string().regex(/^[a-zA-Z0-9._+-]{1,64}$/),
-  password: z.string().min(10).max(128),
+  domainName: z.string().min(3).optional(),
+  localPart: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9._+-]{1,64}$/, 'Local part may contain letters, numbers, and . _ + -'),
+  password: z.string().min(10, 'Mailbox password must be at least 10 characters').max(128),
   displayName: z.string().max(120).default(''),
   quotaBytes: z.number().int().min(104_857_600).default(5_368_709_120),
   isCatchAll: z.boolean().default(false),
@@ -204,7 +224,7 @@ const updateMailboxSchema = z.object({
   status: z.enum(['active', 'suspended']).optional(),
   quotaBytes: z.number().int().min(104_857_600).optional(),
   isCatchAll: z.boolean().optional(),
-  password: z.string().min(10).max(128).optional(),
+  password: z.string().min(10, 'Mailbox password must be at least 10 characters').max(128).optional(),
 });
 
 const createAliasSchema = z.object({
@@ -218,7 +238,11 @@ const createForwardSchema = z.object({
   keepLocalCopy: z.boolean().default(true),
 });
 
-export function createMailboxesRouter(deps: { store: MailboxStore; jwtSecret: string }): Router {
+export function createMailboxesRouter(deps: {
+  store: MailboxStore;
+  domainStore?: DomainStore;
+  jwtSecret: string;
+}): Router {
   const router = Router();
   const auth = requireAuth(deps.jwtSecret);
 
@@ -233,11 +257,35 @@ export function createMailboxesRouter(deps: { store: MailboxStore; jwtSecret: st
     const orgId = req.auth?.orgId;
     if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
     const parsed = createMailboxSchema.parse(req.body);
+
+    let resolvedDomainName = parsed.domainName;
+    if (deps.domainStore) {
+      const domain = await deps.domainStore.getDomain(orgId, parsed.domainId);
+      if (!domain) {
+        throw new AppError(404, 'DOMAIN_NOT_FOUND', 'Domain not found in your organization');
+      }
+      if (domain.isSuspended) {
+        throw new AppError(403, 'DOMAIN_SUSPENDED', 'Cannot create mailboxes on a suspended domain');
+      }
+      if (!domain.hostingEnabled) {
+        throw new AppError(
+          400,
+          'HOSTING_DISABLED',
+          'Enable Inbound Mail Hosting on this domain before creating mailboxes'
+        );
+      }
+      resolvedDomainName = domain.domainName;
+    }
+
+    if (!resolvedDomainName) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Domain name is required');
+    }
+
     const passwordHash = await hashPasswordArgon2id(parsed.password);
     const mailbox = await deps.store.createMailbox({
       organizationId: orgId,
       domainId: parsed.domainId,
-      domainName: parsed.domainName,
+      domainName: resolvedDomainName,
       localPart: parsed.localPart,
       passwordHash,
       displayName: parsed.displayName,
@@ -282,6 +330,20 @@ export function createMailboxesRouter(deps: { store: MailboxStore; jwtSecret: st
     const orgId = req.auth?.orgId;
     if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
     const parsed = createAliasSchema.parse(req.body);
+    if (deps.domainStore) {
+      const domain = await deps.domainStore.getDomain(orgId, parsed.domainId);
+      if (!domain) {
+        throw new AppError(404, 'DOMAIN_NOT_FOUND', 'Domain not found in your organization');
+      }
+      const sourceDomain = parsed.sourceAddress.split('@')[1]?.toLowerCase() ?? '';
+      if (sourceDomain !== domain.domainName.toLowerCase()) {
+        throw new AppError(
+          400,
+          'ALIAS_DOMAIN_MISMATCH',
+          `Alias source address must belong to @${domain.domainName}`
+        );
+      }
+    }
     const alias = await deps.store.createAlias({
       organizationId: orgId,
       domainId: parsed.domainId,
@@ -289,6 +351,15 @@ export function createMailboxesRouter(deps: { store: MailboxStore; jwtSecret: st
       destinationAddresses: parsed.destinationAddresses,
     });
     res.status(201).json({ alias });
+  });
+
+  router.delete('/aliases/:aliasId', auth, requireOrgRole(['owner', 'admin']), async (req, res) => {
+    const orgId = req.auth?.orgId;
+    const aliasId = String(req.params.aliasId ?? '');
+    if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
+    const deleted = await deps.store.deleteAlias(orgId, aliasId);
+    if (!deleted) throw new AppError(404, 'NOT_FOUND', 'Alias not found');
+    res.status(204).send();
   });
 
   router.get('/mailboxes/:mailboxId/forwarding', auth, requireOrgRole(['owner', 'admin']), async (req, res) => {
@@ -311,6 +382,21 @@ export function createMailboxesRouter(deps: { store: MailboxStore; jwtSecret: st
     });
     res.status(201).json({ rule });
   });
+
+  router.delete(
+    '/mailboxes/:mailboxId/forwarding/:ruleId',
+    auth,
+    requireOrgRole(['owner', 'admin']),
+    async (req, res) => {
+      const orgId = req.auth?.orgId;
+      const mailboxId = String(req.params.mailboxId ?? '');
+      const ruleId = String(req.params.ruleId ?? '');
+      if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
+      const deleted = await deps.store.deleteForwardingRule(orgId, mailboxId, ruleId);
+      if (!deleted) throw new AppError(404, 'NOT_FOUND', 'Forwarding rule not found');
+      res.status(204).send();
+    }
+  );
 
   return router;
 }

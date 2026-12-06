@@ -455,6 +455,39 @@ export interface InvoiceItem {
   periodLabel: string;
 }
 
+export interface MailboxItem {
+  id: string;
+  organizationId: string;
+  domainId: string;
+  serverId: string;
+  localPart: string;
+  emailAddress: string;
+  displayName: string;
+  quotaBytes: number;
+  usedBytes: number;
+  status: 'active' | 'suspended';
+  isCatchAll: boolean;
+  createdAt: string;
+}
+
+export interface MailboxAliasItem {
+  id: string;
+  organizationId: string;
+  domainId: string;
+  sourceAddress: string;
+  destinationAddresses: string[];
+  isActive: boolean;
+}
+
+export interface MailboxForwardingRuleItem {
+  id: string;
+  organizationId: string;
+  mailboxId: string;
+  forwardToAddress: string;
+  keepLocalCopy: boolean;
+  isActive: boolean;
+}
+
 export const api = {
   register: (body: { email: string; password: string; fullName: string; organizationName: string }) =>
     apiFetch<{ accessToken: string; refreshToken: string; user: AuthUser }>('/v1/auth/register', {
@@ -1075,4 +1108,64 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ planId }) }
     ),
   listInvoices: () => apiFetch<{ invoices: InvoiceItem[] }>('/v1/billing/invoices'),
+
+  listMailboxes: () => apiFetch<{ mailboxes: MailboxItem[] }>('/v1/mailboxes'),
+  createMailbox: (body: {
+    domainId: string;
+    domainName?: string;
+    localPart: string;
+    password: string;
+    displayName?: string;
+    quotaBytes?: number;
+    isCatchAll?: boolean;
+  }) =>
+    apiFetch<{ mailbox: MailboxItem }>('/v1/mailboxes', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateMailbox: (
+    mailboxId: string,
+    body: {
+      status?: 'active' | 'suspended';
+      quotaBytes?: number;
+      isCatchAll?: boolean;
+      password?: string;
+    }
+  ) =>
+    apiFetch<{ mailbox: MailboxItem }>(`/v1/mailboxes/${mailboxId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteMailbox: (mailboxId: string) =>
+    apiFetch<void>(`/v1/mailboxes/${mailboxId}`, {
+      method: 'DELETE',
+    }),
+  listAliases: () => apiFetch<{ aliases: MailboxAliasItem[] }>('/v1/aliases'),
+  createAlias: (body: {
+    domainId: string;
+    sourceAddress: string;
+    destinationAddresses: string[];
+  }) =>
+    apiFetch<{ alias: MailboxAliasItem }>('/v1/aliases', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteAlias: (aliasId: string) =>
+    apiFetch<void>(`/v1/aliases/${aliasId}`, {
+      method: 'DELETE',
+    }),
+  listMailboxForwarding: (mailboxId: string) =>
+    apiFetch<{ rules: MailboxForwardingRuleItem[] }>(`/v1/mailboxes/${mailboxId}/forwarding`),
+  createMailboxForwarding: (
+    mailboxId: string,
+    body: { forwardToAddress: string; keepLocalCopy?: boolean }
+  ) =>
+    apiFetch<{ rule: MailboxForwardingRuleItem }>(`/v1/mailboxes/${mailboxId}/forwarding`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteMailboxForwarding: (mailboxId: string, ruleId: string) =>
+    apiFetch<void>(`/v1/mailboxes/${mailboxId}/forwarding/${ruleId}`, {
+      method: 'DELETE',
+    }),
 };

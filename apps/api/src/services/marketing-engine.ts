@@ -163,9 +163,29 @@ export function htmlToPlainText(html: string): string {
     .trim();
 }
 
+function extractFallbackValue(rawFallback?: string): string {
+  if (!rawFallback) return '';
+  const trimmed = rawFallback.trim();
+  for (const [open, close] of [
+    ['"', '"'],
+    ["'", "'"],
+    ['&quot;', '&quot;'],
+    ['&#39;', '&#39;'],
+    ['&#039;', '&#039;'],
+    ['&#x27;', '&#x27;'],
+    ['&apos;', '&apos;'],
+  ] as const) {
+    if (trimmed.startsWith(open) && trimmed.endsWith(close) && trimmed.length >= open.length + close.length) {
+      return trimmed.slice(open.length, trimmed.length - close.length);
+    }
+  }
+  return trimmed;
+}
+
 /**
  * Renders personalization tokens including fallback values:
  * e.g. `{{firstName}}` or `{{firstName | fallback: "there"}}` or `{{attributes.company | default: "Team"}}`.
+ * Also handles HTML-escaped quotes (`&quot;...&quot;`, `&#39;...&#39;`) produced by block HTML compilation.
  */
 export function renderPersonalizedContent(
   template: string,
@@ -181,8 +201,8 @@ export function renderPersonalizedContent(
   }
 
   return template.replace(
-    /\{\{\s*([a-zA-Z0-9_.\s-]+?)(?:\s*\|\s*(?:fallback|default)\s*:\s*(?:"([^"]*)"|'([^']*)'))?\s*\}\}/g,
-    (_m, rawKey: string, dqFallback?: string, sqFallback?: string) => {
+    /\{\{\s*([a-zA-Z0-9_.\s-]+?)(?:\s*\|\s*(?:fallback|default)\s*:\s*((?:"[^"]*"|'[^']*'|&quot;[\s\S]*?&quot;|(?:&#0*39;|&#x0*27;|&apos;)[\s\S]*?(?:&#0*39;|&#x0*27;|&apos;)|[^}\s][^}]*)))?\s*\}\}/g,
+    (_m, rawKey: string, rawFallback?: string) => {
       const trimmedKey = rawKey.trim();
       const directVal = vars[trimmedKey];
       const directStr = directVal !== undefined && directVal !== null ? String(directVal).trim() : '';
@@ -191,7 +211,7 @@ export function renderPersonalizedContent(
         normalizedVars.get(trimmedKey.toLowerCase()) ??
         normalizedVars.get(trimmedKey.toLowerCase().replaceAll('_', '').replaceAll(' ', ''));
       if (norm && norm.length > 0) return norm;
-      return dqFallback ?? sqFallback ?? '';
+      return extractFallbackValue(rawFallback);
     }
   );
 }
