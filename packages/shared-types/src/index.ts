@@ -840,3 +840,285 @@ export interface DnsOperationAuditItem {
   verificationResult: string | null;
   createdAt: string;
 }
+
+export type CredentialEnvironment = 'production' | 'test';
+
+export type ApiKeyScope =
+  | 'emails:send'
+  | 'campaigns:send'
+  | 'domains:read'
+  | 'activity:read'
+  | 'analytics:read'
+  | 'webhooks:manage';
+
+export interface ApiKeySummary {
+  id: string;
+  organizationId: string;
+  name: string;
+  keyPrefix: string;
+  environment: CredentialEnvironment;
+  scopes: string[];
+  allowedDomains: string[];
+  ipAllowlist: string[];
+  rateLimitRpm: number;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface SmtpCredentialSummary {
+  id: string;
+  organizationId: string;
+  domainId: string | null;
+  domainName?: string | null | undefined;
+  name: string;
+  environment: CredentialEnvironment;
+  username: string;
+  allowedSenderPatterns: string[];
+  maxRatePerMin: number;
+  lastUsedAt: string | null;
+  failedAuthCount: number;
+  lastAuthFailureAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface SmtpConnectionConfigInfo {
+  host: string;
+  starttlsPort: number;
+  implicitTlsPort: number;
+  authRequired: boolean;
+  authMethods: string[];
+  tlsRequired: boolean;
+  starttlsSupported: boolean;
+  implicitTlsSupported: boolean;
+  notes: string[];
+}
+
+export interface OrganizationQuotaSummary {
+  organizationId: string;
+  orgStatus: 'active' | 'suspended' | 'pending_review';
+  sendingMode: 'sandbox' | 'live';
+  dailyLimit: number;
+  dailyUsed: number;
+  dailyRemaining: number | null;
+  monthlyLimit: number;
+  monthlyUsed: number;
+  monthlyRemaining: number | null;
+  defaultApiRateLimitRpm: number;
+  maxApiRateLimitRpm: number;
+  defaultSmtpRateLimitPerMin: number;
+  maxSmtpRateLimitPerMin: number;
+}
+
+export interface DeveloperOverviewResponse {
+  activeApiKeys: number;
+  activeSmtpCredentials: number;
+  today: {
+    submitted: number;
+    acceptedByMta: number;
+    remoteAccepted: number;
+    bounced: number;
+    deferred: number;
+    failed: number;
+  };
+  quotas: OrganizationQuotaSummary;
+  smtpConfig: SmtpConnectionConfigInfo;
+  apiBaseUrl: string;
+}
+
+export type ActivityDisplayStatus =
+  | 'queued'
+  | 'processing'
+  | 'accepted_mta'
+  | 'remote_accepted'
+  | 'deferred'
+  | 'bounced'
+  | 'rejected'
+  | 'failed';
+
+export interface EmailActivityRow {
+  messageId: string;
+  recipientId: string;
+  recipientEmail: string;
+  senderEmail: string;
+  subject: string;
+  domainId: string | null;
+  domainName: string | null;
+  sourceType: MessageSourceType;
+  environment: CredentialEnvironment | null;
+  apiKeyId: string | null;
+  apiKeyName: string | null;
+  smtpCredentialId: string | null;
+  smtpCredentialName: string | null;
+  status: ActivityDisplayStatus;
+  rawState: DeliveryState;
+  lastSmtpCode: number | null;
+  lastEnhancedCode: string | null;
+  lastSmtpResponse: string | null;
+  remoteMxHost: string | null;
+  attemptCount: number;
+  createdAt: string;
+  lastEventAt: string;
+  lastEventType: EmailEventType | null;
+}
+
+export interface EmailActivityDetail {
+  message: {
+    id: string;
+    organizationId: string;
+    domainId: string | null;
+    domainName: string | null;
+    sourceType: MessageSourceType;
+    direction: MessageDirection;
+    senderEmail: string;
+    envelopeFrom: string;
+    subject: string;
+    messageIdHeader: string;
+    idempotencyKey: string | null;
+    state: DeliveryState;
+    apiKeyId: string | null;
+    apiKeyName: string | null;
+    smtpCredentialId: string | null;
+    smtpCredentialUsername: string | null;
+    createdAt: string;
+    updatedAt: string;
+  };
+  recipients: Array<{
+    id: string;
+    recipientEmail: string;
+    recipientDomain: string;
+    recipientType: string;
+    state: DeliveryState;
+    statusLabel: ActivityDisplayStatus;
+    attemptCount: number;
+    nextRetryAt: string | null;
+    lastSmtpCode: number | null;
+    lastEnhancedCode: string | null;
+    lastSmtpResponse: string | null;
+    remoteMxHost: string | null;
+    completedAt: string | null;
+    createdAt: string;
+  }>;
+  attempts: Array<{
+    id: string;
+    recipientId: string;
+    mtaNodeId: string;
+    remoteMxHost: string | null;
+    tlsUsed: boolean;
+    tlsVerified: boolean;
+    attemptNo: number;
+    smtpCode: number | null;
+    enhancedCode: string | null;
+    smtpResponse: string | null;
+    outcome: string;
+    durationMs: number;
+    attemptedAt: string;
+  }>;
+  events: Array<{
+    id: string;
+    eventType: EmailEventType;
+    recipientEmail: string;
+    detail: string | null;
+    metadata: Record<string, unknown>;
+    occurredAt: string;
+  }>;
+}
+
+export interface CredentialUsageSummary {
+  range: string;
+  from: string;
+  to: string;
+  apiKeys: {
+    totals: {
+      requestsTotal: number;
+      requestsPerMin: number;
+      requestsSuccess: number;
+      requestsFailed: number;
+      status2xx: number;
+      status4xx: number;
+      status5xx: number;
+      rateLimitHits: number;
+      emailsSubmitted: number;
+    };
+    byCredential: Array<{
+      credentialId: string;
+      name: string;
+      keyPrefix: string;
+      environment: CredentialEnvironment;
+      requestsTotal: number;
+      requestsSuccess: number;
+      requestsFailed: number;
+      status2xx: number;
+      status4xx: number;
+      status5xx: number;
+      rateLimitHits: number;
+      emailsSubmitted: number;
+      lastUsedAt: string | null;
+    }>;
+    series: Array<{
+      bucketHour: string;
+      requestsTotal: number;
+      requestsSuccess: number;
+      requestsFailed: number;
+      rateLimitHits: number;
+      emailsSubmitted: number;
+    }>;
+  };
+  smtp: {
+    totals: {
+      authAttempts: number;
+      authSuccess: number;
+      authFailure: number;
+      smtpSessions: number;
+      messagesAccepted: number;
+      rateLimitHits: number;
+    };
+    byCredential: Array<{
+      credentialId: string;
+      name: string;
+      username: string;
+      environment: CredentialEnvironment;
+      authAttempts: number;
+      authSuccess: number;
+      authFailure: number;
+      smtpSessions: number;
+      messagesAccepted: number;
+      rateLimitHits: number;
+      failedAuthCountTotal: number;
+      lastUsedAt: string | null;
+    }>;
+    series: Array<{
+      bucketHour: string;
+      authSuccess: number;
+      authFailure: number;
+      messagesAccepted: number;
+      rateLimitHits: number;
+    }>;
+  };
+}
+
+export interface SmtpTestConnectionResult {
+  ok: boolean;
+  host: string;
+  port: number;
+  encryption: 'starttls' | 'tls';
+  durationMs: number;
+  steps: Array<{
+    step: 'tcp_connect' | 'tls_negotiation' | 'smtp_auth' | 'sender_authorization' | 'test_delivery';
+    label: string;
+    status: 'passed' | 'failed' | 'skipped';
+    detail: string;
+  }>;
+  banner: string | null;
+  tlsProtocol: string | null;
+  tlsCipher: string | null;
+  authVerified: boolean;
+  senderAuthorized: boolean | null;
+  deliveryQueued: boolean;
+  queuedMessageId: string | null;
+  transcript: string[];
+  errorMessage: string | null;
+}

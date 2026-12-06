@@ -10,6 +10,9 @@ import type {
 } from '@mail/shared-types';
 import { normalizeDomainName } from '@mail/validation';
 import type { Pool } from 'pg';
+import type {
+  ApiKeyUsageEvent,
+} from '../auth/security.js';
 import { hashPasswordArgon2id, hashTokenSha256 } from '../auth/security.js';
 import { AppError } from '../middleware/error-handler.js';
 import {
@@ -32,7 +35,11 @@ import type {
 } from '../routes/campaigns.js';
 import type {
   ApiKeyRecord,
+  CreateApiKeyInput,
+  CreateSmtpCredentialInput,
+  CredentialAuditInput,
   CredentialsStore,
+  CredentialUsageBucketRecord,
   SmtpCredentialRecord,
 } from '../routes/credentials.js';
 import type {
@@ -1580,64 +1587,139 @@ export class PgMailboxStore implements MailboxStore {
 export class PgCredentialsStore implements CredentialsStore {
   constructor(private readonly pool: Pool) {}
 
+  private mapApiKey(r: Record<string, unknown>): Omit<ApiKeyRecord, 'keyHash'> {
+    return {
+      id: String(r.id),
+      organizationId: String(r.organization_id),
+      name: String(r.name),
+      keyPrefix: String(r.key_prefix),
+      environment: r.environment === 'test' ? 'test' : 'production',
+      scopes: Array.isArray(r.scopes) ? (r.scopes as string[]) : [],
+      allowedDomains: Array.isArray(r.allowed_domains) ? (r.allowed_domains as string[]) : [],
+      ipAllowlist: Array.isArray(r.ip_allowlist) ? (r.ip_allowlist as string[]) : [],
+      rateLimitRpm: Number(r.rate_limit_rpm),
+      lastUsedAt: isoOrNull(r.last_used_at as Date | string | null),
+      expiresAt: isoOrNull(r.expires_at as Date | string | null),
+      revokedAt: isoOrNull(r.revoked_at as Date | string | null),
+      createdAt: iso(r.created_at as Date | string),
+    };
+  }
+
+  private mapSmtpCred(r: Record<string, unknown>): Omit<SmtpCredentialRecord, 'passwordHash'> {
+    return {
+      id: String(r.id),
+      organizationId: String(r.organization_id),
+      domainId: (r.domain_id as string | null) ?? null,
+      domainName: (r.domain_name as string | null) ?? null,
+      name: String(r.name || r.username),
+      environment: r.environment === 'test' ? 'test' : 'production',
+      username: String(r.username),
+      allowedSenderPatterns: Array.isArray(r.allowed_sender_patterns)
+        ? (r.allowed_sender_patterns as string[])
+        : [],
+      maxRatePerMin: Number(r.max_rate_per_min),
+      lastUsedAt: isoOrNull(r.last_used_at as Date | string | null),
+      failedAuthCount: Number(r.failed_auth_count ?? 0),
+      lastAuthFailureAt: isoOrNull(r.last_auth_failure_at as Date | string | null),
+      expiresAt: isoOrNull(r.expires_at as Date | string | null),
+      revokedAt: isoOrNull(r.revoked_at as Date | string | null),
+      createdAt: iso(r.created_at as Date | string),
+    };
+  }
+
   async listApiKeys(orgId: string): Promise<Omit<ApiKeyRecord, 'keyHash'>[]> {
     const res = await this.pool.query(
-      `SELECT id::text, organization_id::text, name, key_prefix, scopes, rate_limit_rpm, last_used_at, revoked_at, created_at
+      `SELECT id::text, organization_id::text, name, key_prefix, environment, scopes,
+              allowed_domains, ip_allowlist, rate_limit_rpm, last_used_at, expires_at, revoked_at, created_at
          FROM api_keys
         WHERE organization_id = $1
         ORDER BY created_at DESC`,
       [orgId]
     );
-    return res.rows.map((r) => ({
-      id: r.id,
-      organizationId: r.organization_id,
-      name: r.name,
-      keyPrefix: r.key_prefix,
-      scopes: r.scopes ?? [],
-      rateLimitRpm: Number(r.rate_limit_rpm),
-      lastUsedAt: isoOrNull(r.last_used_at),
-      revokedAt: isoOrNull(r.revoked_at),
-      createdAt: iso(r.created_at),
-    }));
+    return res.rows.map((r) => this.mapApiKey(r));
   }
 
-  async createApiKey(orgId: string, name: string, scopes: string[], rateLimitRpm: number) {
-    const rawKey = `mk_live_${randomBytes(24).toString('base64url')}`;
+  async getApiKey(orgId: string, id: string): Promise<Omit<ApiKeyRecord, 'keyHash'> | null> {
+    const res = await this.pool.query(
+      `SELECT id::text, organization_id::text, name, key_prefix, environment, scopes,
+              allowed_domains, ip_allowlist, rate_limit_rpm, last_used_at, expires_at, revoked_at, created_at
+         FROM api_keys
+        WHERE organization_id = $1 AND id = $2
+        LIMIT 1`,
+      [orgId, id]
+    );
+    return res.rows[0] ? this.mapApiKey(res.rows[0]) : null;
+  }
+
+  async createApiKey(
+    orgIdOrInput: string | CreateApiKeyInput,
+    legacyName?: string,
+    legacyScopes?: string[],
+    legacyRateLimitRpm?: number
+  ) {
+    const input: CreateApiKeyInput =
+      typeof orgIdOrInput === 'string'
+        ? {
+            organizationId: orgIdOrInput,
+            name: legacyName ?? 'API Key',
+            scopes: legacyScopes ?? ['emails:send'],
+            rateLimitRpm: legacyRateLimitRpm ?? 600,
+          }
+        : orgIdOrInput;
+    const env = input.environment ?? 'production';
+    const prefixBase = env === 'test' ? 'mk_test_' : 'mk_live_';
+    const rawKey = `${prefixBase}${randomBytes(24).toString('base64url')}`;
     const keyHash = hashTokenSha256(rawKey);
     const id = uuidv7();
     const prefix = rawKey.slice(0, 14);
     const res = await this.pool.query(
-      `INSERT INTO api_keys (id, organization_id, name, key_prefix, key_hash, scopes, rate_limit_rpm)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id::text, organization_id::text, name, key_prefix, scopes, rate_limit_rpm, last_used_at, revoked_at, created_at`,
-      [id, orgId, name, prefix, keyHash, scopes, rateLimitRpm]
+      `INSERT INTO api_keys (
+         id, organization_id, name, key_prefix, key_hash, environment, scopes,
+         allowed_domains, ip_allowlist, rate_limit_rpm, expires_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       RETURNING id::text, organization_id::text, name, key_prefix, environment, scopes,
+                 allowed_domains, ip_allowlist, rate_limit_rpm, last_used_at, expires_at, revoked_at, created_at`,
+      [
+        id,
+        input.organizationId,
+        input.name,
+        prefix,
+        keyHash,
+        env,
+        input.scopes,
+        input.allowedDomains ?? [],
+        input.ipAllowlist ?? [],
+        input.rateLimitRpm,
+        input.expiresAt ? new Date(input.expiresAt) : null,
+      ]
     );
-    const r = res.rows[0];
     return {
-      apiKey: {
-        id: r.id,
-        organizationId: r.organization_id,
-        name: r.name,
-        keyPrefix: r.key_prefix,
-        scopes: r.scopes ?? [],
-        rateLimitRpm: Number(r.rate_limit_rpm),
-        lastUsedAt: isoOrNull(r.last_used_at),
-        revokedAt: isoOrNull(r.revoked_at),
-        createdAt: iso(r.created_at),
-      },
+      apiKey: this.mapApiKey(res.rows[0]!),
       secret: rawKey,
     };
   }
 
   async rotateApiKey(orgId: string, id: string) {
     const existing = await this.pool.query(
-      `SELECT name, scopes, rate_limit_rpm FROM api_keys WHERE organization_id = $1 AND id = $2 AND revoked_at IS NULL LIMIT 1`,
+      `SELECT environment FROM api_keys WHERE organization_id = $1 AND id = $2 AND revoked_at IS NULL LIMIT 1`,
       [orgId, id]
     );
     const row = existing.rows[0];
     if (!row) return null;
-    await this.pool.query(`UPDATE api_keys SET revoked_at = NOW() WHERE id = $1`, [id]);
-    return this.createApiKey(orgId, row.name, row.scopes ?? [], Number(row.rate_limit_rpm));
+    const env = row.environment === 'test' ? 'test' : 'production';
+    const rawKey = `${env === 'test' ? 'mk_test_' : 'mk_live_'}${randomBytes(24).toString('base64url')}`;
+    const keyHash = hashTokenSha256(rawKey);
+    const prefix = rawKey.slice(0, 14);
+    const res = await this.pool.query(
+      `UPDATE api_keys
+          SET key_prefix = $3, key_hash = $4
+        WHERE organization_id = $1 AND id = $2 AND revoked_at IS NULL
+        RETURNING id::text, organization_id::text, name, key_prefix, environment, scopes,
+                  allowed_domains, ip_allowlist, rate_limit_rpm, last_used_at, expires_at, revoked_at, created_at`,
+      [orgId, id, prefix, keyHash]
+    );
+    if (!res.rows[0]) return null;
+    return { apiKey: this.mapApiKey(res.rows[0]), secret: rawKey };
   }
 
   async revokeApiKey(orgId: string, id: string): Promise<boolean> {
@@ -1648,11 +1730,29 @@ export class PgCredentialsStore implements CredentialsStore {
     return (res.rowCount ?? 0) > 0;
   }
 
+  async deleteApiKey(orgId: string, id: string): Promise<boolean> {
+    const existing = await this.pool.query(
+      `SELECT revoked_at FROM api_keys WHERE organization_id = $1 AND id = $2 LIMIT 1`,
+      [orgId, id]
+    );
+    const row = existing.rows[0];
+    if (!row) return false;
+    if (!row.revoked_at) {
+      throw new AppError(409, 'KEY_MUST_BE_REVOKED', 'Revoke an active API key before permanently deleting it');
+    }
+    const res = await this.pool.query(
+      `DELETE FROM api_keys WHERE organization_id = $1 AND id = $2 AND revoked_at IS NOT NULL`,
+      [orgId, id]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
   async findActiveByHash(keyHash: string) {
     const res = await this.pool.query(
-      `SELECT id::text, organization_id::text, scopes, rate_limit_rpm, revoked_at
+      `SELECT id::text, organization_id::text, environment, scopes, allowed_domains,
+              ip_allowlist, rate_limit_rpm, expires_at, revoked_at
          FROM api_keys
-        WHERE key_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
+        WHERE key_hash = $1 AND revoked_at IS NULL
         LIMIT 1`,
       [keyHash]
     );
@@ -1661,8 +1761,12 @@ export class PgCredentialsStore implements CredentialsStore {
     return {
       id: r.id as string,
       organizationId: r.organization_id as string,
+      environment: (r.environment === 'test' ? 'test' : 'production') as 'production' | 'test',
       scopes: (r.scopes ?? []) as string[],
+      allowedDomains: (r.allowed_domains ?? []) as string[],
+      ipAllowlist: (r.ip_allowlist ?? []) as string[],
       rateLimitRpm: Number(r.rate_limit_rpm),
+      expiresAt: isoOrNull(r.expires_at),
       revokedAt: isoOrNull(r.revoked_at),
     };
   }
@@ -1671,102 +1775,160 @@ export class PgCredentialsStore implements CredentialsStore {
     await this.pool.query(`UPDATE api_keys SET last_used_at = NOW() WHERE id = $1`, [id]);
   }
 
-  async listSmtpCredentials(orgId: string): Promise<Omit<SmtpCredentialRecord, 'passwordHash'>[]> {
+  async recordUsage(event: ApiKeyUsageEvent): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO credential_usage_buckets (
+         organization_id, credential_type, credential_id, bucket_hour,
+         requests_total, requests_success, requests_failed,
+         status_2xx, status_4xx, status_5xx, rate_limit_hits, emails_submitted
+       ) VALUES ($1, $2, $3, date_trunc('hour', NOW()), $4, $5, $6, $7, $8, $9, $10, $11)
+       ON CONFLICT (organization_id, credential_type, credential_id, bucket_hour)
+       DO UPDATE SET
+         requests_total = credential_usage_buckets.requests_total + $4,
+         requests_success = credential_usage_buckets.requests_success + $5,
+         requests_failed = credential_usage_buckets.requests_failed + $6,
+         status_2xx = credential_usage_buckets.status_2xx + $7,
+         status_4xx = credential_usage_buckets.status_4xx + $8,
+         status_5xx = credential_usage_buckets.status_5xx + $9,
+         rate_limit_hits = credential_usage_buckets.rate_limit_hits + $10,
+         emails_submitted = credential_usage_buckets.emails_submitted + $11`,
+      [
+        event.organizationId,
+        event.credentialType,
+        event.credentialId,
+        event.requestsTotal ?? 0,
+        event.requestsSuccess ?? 0,
+        event.requestsFailed ?? 0,
+        event.status2xx ?? 0,
+        event.status4xx ?? 0,
+        event.status5xx ?? 0,
+        event.rateLimitHits ?? 0,
+        event.emailsSubmitted ?? 0,
+      ]
+    );
+  }
+
+  async queryUsageBuckets(
+    orgId: string,
+    startMs: number,
+    endMs: number
+  ): Promise<CredentialUsageBucketRecord[]> {
+    const startHour = new Date(startMs);
+    startHour.setUTCMinutes(0, 0, 0);
     const res = await this.pool.query(
-      `SELECT id::text, organization_id::text, domain_id::text, username, allowed_sender_patterns,
-              max_rate_per_min, last_used_at, failed_auth_count, revoked_at, created_at
-         FROM smtp_credentials
+      `SELECT organization_id::text, credential_type, credential_id::text, bucket_hour,
+              requests_total, requests_success, requests_failed,
+              status_2xx, status_4xx, status_5xx, rate_limit_hits, emails_submitted,
+              auth_attempts, auth_success, auth_failure, smtp_sessions, messages_accepted
+         FROM credential_usage_buckets
         WHERE organization_id = $1
-        ORDER BY created_at DESC`,
-      [orgId]
+          AND bucket_hour >= $2
+          AND bucket_hour <= $3
+        ORDER BY bucket_hour ASC`,
+      [orgId, startHour, new Date(endMs)]
     );
     return res.rows.map((r) => ({
-      id: r.id,
-      organizationId: r.organization_id,
-      domainId: r.domain_id ?? null,
-      username: r.username,
-      allowedSenderPatterns: r.allowed_sender_patterns ?? [],
-      maxRatePerMin: Number(r.max_rate_per_min),
-      lastUsedAt: isoOrNull(r.last_used_at),
-      failedAuthCount: Number(r.failed_auth_count),
-      revokedAt: isoOrNull(r.revoked_at),
-      createdAt: iso(r.created_at),
+      organizationId: String(r.organization_id),
+      credentialType: r.credential_type === 'smtp' ? 'smtp' : 'api_key',
+      credentialId: String(r.credential_id),
+      bucketHour: iso(r.bucket_hour),
+      requestsTotal: Number(r.requests_total ?? 0),
+      requestsSuccess: Number(r.requests_success ?? 0),
+      requestsFailed: Number(r.requests_failed ?? 0),
+      status2xx: Number(r.status_2xx ?? 0),
+      status4xx: Number(r.status_4xx ?? 0),
+      status5xx: Number(r.status_5xx ?? 0),
+      rateLimitHits: Number(r.rate_limit_hits ?? 0),
+      emailsSubmitted: Number(r.emails_submitted ?? 0),
+      authAttempts: Number(r.auth_attempts ?? 0),
+      authSuccess: Number(r.auth_success ?? 0),
+      authFailure: Number(r.auth_failure ?? 0),
+      smtpSessions: Number(r.smtp_sessions ?? 0),
+      messagesAccepted: Number(r.messages_accepted ?? 0),
     }));
   }
 
-  async createSmtpCredential(input: {
-    organizationId: string;
-    domainId: string | null;
-    allowedSenderPatterns: string[];
-    maxRatePerMin: number;
-  }) {
+  async listSmtpCredentials(orgId: string): Promise<Omit<SmtpCredentialRecord, 'passwordHash'>[]> {
+    const res = await this.pool.query(
+      `SELECT c.id::text, c.organization_id::text, c.domain_id::text, d.domain_name::text AS domain_name,
+              c.name, c.environment, c.username, c.allowed_sender_patterns,
+              c.max_rate_per_min, c.last_used_at, c.failed_auth_count, c.last_auth_failure_at,
+              c.expires_at, c.revoked_at, c.created_at
+         FROM smtp_credentials c
+         LEFT JOIN domains d ON d.id = c.domain_id
+        WHERE c.organization_id = $1
+        ORDER BY c.created_at DESC`,
+      [orgId]
+    );
+    return res.rows.map((r) => this.mapSmtpCred(r));
+  }
+
+  async getSmtpCredential(orgId: string, id: string): Promise<Omit<SmtpCredentialRecord, 'passwordHash'> | null> {
+    const res = await this.pool.query(
+      `SELECT c.id::text, c.organization_id::text, c.domain_id::text, d.domain_name::text AS domain_name,
+              c.name, c.environment, c.username, c.allowed_sender_patterns,
+              c.max_rate_per_min, c.last_used_at, c.failed_auth_count, c.last_auth_failure_at,
+              c.expires_at, c.revoked_at, c.created_at
+         FROM smtp_credentials c
+         LEFT JOIN domains d ON d.id = c.domain_id
+        WHERE c.organization_id = $1 AND c.id = $2
+        LIMIT 1`,
+      [orgId, id]
+    );
+    return res.rows[0] ? this.mapSmtpCred(res.rows[0]) : null;
+  }
+
+  async createSmtpCredential(input: CreateSmtpCredentialInput) {
     const username = `smtp_${randomBytes(6).toString('hex')}`;
     const rawPassword = randomBytes(24).toString('base64url');
     const passwordHash = await hashPasswordArgon2id(rawPassword);
     const id = uuidv7();
+    const credName = input.name?.trim() || `${username} (${input.allowedSenderPatterns[0] ?? 'SMTP'})`;
+    const env = input.environment ?? 'production';
     const res = await this.pool.query(
-      `INSERT INTO smtp_credentials (id, organization_id, domain_id, username, password_hash, allowed_sender_patterns, max_rate_per_min)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id::text, organization_id::text, domain_id::text, username, allowed_sender_patterns,
-                 max_rate_per_min, last_used_at, failed_auth_count, revoked_at, created_at`,
+      `INSERT INTO smtp_credentials (
+         id, organization_id, domain_id, name, environment, username, password_hash,
+         allowed_sender_patterns, max_rate_per_min, expires_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING id::text`,
       [
         id,
         input.organizationId,
         input.domainId,
+        credName,
+        env,
         username,
         passwordHash,
         input.allowedSenderPatterns,
         input.maxRatePerMin,
+        input.expiresAt ? new Date(input.expiresAt) : null,
       ]
     );
-    const r = res.rows[0];
+    const createdId = String(res.rows[0]!.id);
+    const cred = await this.getSmtpCredential(input.organizationId, createdId);
+    if (!cred) throw new Error('Failed reading newly created SMTP credential');
     return {
-      credential: {
-        id: r.id,
-        organizationId: r.organization_id,
-        domainId: r.domain_id ?? null,
-        username: r.username,
-        allowedSenderPatterns: r.allowed_sender_patterns ?? [],
-        maxRatePerMin: Number(r.max_rate_per_min),
-        lastUsedAt: isoOrNull(r.last_used_at),
-        failedAuthCount: Number(r.failed_auth_count),
-        revokedAt: isoOrNull(r.revoked_at),
-        createdAt: iso(r.created_at),
-      },
+      credential: cred,
       secretPassword: rawPassword,
     };
   }
 
   async rotateSmtpCredential(orgId: string, id: string) {
     const existing = await this.pool.query(
-      `SELECT id::text, organization_id::text, domain_id::text, username, allowed_sender_patterns,
-              max_rate_per_min, last_used_at, failed_auth_count, revoked_at, created_at
-         FROM smtp_credentials
-        WHERE organization_id = $1 AND id = $2 AND revoked_at IS NULL
-        LIMIT 1`,
+      `SELECT id::text FROM smtp_credentials WHERE organization_id = $1 AND id = $2 AND revoked_at IS NULL LIMIT 1`,
       [orgId, id]
     );
-    const r = existing.rows[0];
-    if (!r) return null;
+    if (!existing.rows[0]) return null;
     const rawPassword = randomBytes(24).toString('base64url');
     const passwordHash = await hashPasswordArgon2id(rawPassword);
     await this.pool.query(`UPDATE smtp_credentials SET password_hash = $2 WHERE id = $1`, [
       id,
       passwordHash,
     ]);
+    const updated = await this.getSmtpCredential(orgId, id);
+    if (!updated) return null;
     return {
-      credential: {
-        id: r.id,
-        organizationId: r.organization_id,
-        domainId: r.domain_id ?? null,
-        username: r.username,
-        allowedSenderPatterns: r.allowed_sender_patterns ?? [],
-        maxRatePerMin: Number(r.max_rate_per_min),
-        lastUsedAt: isoOrNull(r.last_used_at),
-        failedAuthCount: Number(r.failed_auth_count),
-        revokedAt: isoOrNull(r.revoked_at),
-        createdAt: iso(r.created_at),
-      },
+      credential: updated,
       secretPassword: rawPassword,
     };
   }
@@ -1777,6 +1939,45 @@ export class PgCredentialsStore implements CredentialsStore {
       [orgId, id]
     );
     return (res.rowCount ?? 0) > 0;
+  }
+
+  async deleteSmtpCredential(orgId: string, id: string): Promise<boolean> {
+    const existing = await this.pool.query(
+      `SELECT revoked_at FROM smtp_credentials WHERE organization_id = $1 AND id = $2 LIMIT 1`,
+      [orgId, id]
+    );
+    const row = existing.rows[0];
+    if (!row) return false;
+    if (!row.revoked_at) {
+      throw new AppError(409, 'CREDENTIAL_MUST_BE_REVOKED', 'Revoke an active SMTP credential before deleting it');
+    }
+    const res = await this.pool.query(
+      `DELETE FROM smtp_credentials WHERE organization_id = $1 AND id = $2 AND revoked_at IS NOT NULL`,
+      [orgId, id]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async recordAudit(entry: CredentialAuditInput): Promise<void> {
+    const uuidRx = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const actorUserId = entry.actorUserId && uuidRx.test(entry.actorUserId) ? entry.actorUserId : null;
+    await this.pool
+      .query(
+        `INSERT INTO audit_logs (id, actor_user_id, actor_ip, organization_id, action, resource_type, resource_id, before_state, after_state)
+         VALUES ($1, $2, $3::inet, $4, $5, $6, $7, $8, $9)`,
+        [
+          uuidv7(),
+          actorUserId,
+          entry.actorIp,
+          entry.organizationId,
+          entry.action,
+          entry.resourceType,
+          entry.resourceId,
+          entry.beforeState !== undefined ? JSON.stringify(entry.beforeState) : null,
+          entry.afterState !== undefined ? JSON.stringify(entry.afterState) : null,
+        ]
+      )
+      .catch(() => undefined);
   }
 }
 
@@ -2199,6 +2400,30 @@ export class PgWebhookStore implements WebhookStore {
         createdAt: iso(r.created_at),
       };
     });
+  }
+
+  async getEndpointWithSecret(orgId: string, id: string): Promise<WebhookEndpointRecord | null> {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+    const res = await this.pool.query(
+      `SELECT id::text, organization_id::text, url, encrypted_signing_secret, event_types, is_active, created_at
+         FROM webhooks
+        WHERE organization_id = $1 AND id = $2
+        LIMIT 1`,
+      [orgId, id]
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    const signingSecret = decryptStoredSecret(r.encrypted_signing_secret as Buffer, this.encKey);
+    return {
+      id: r.id,
+      organizationId: r.organization_id,
+      url: r.url,
+      secretPrefix: signingSecret.slice(0, 12),
+      signingSecret,
+      eventTypes: (r.event_types ?? []) as EmailEventType[],
+      isActive: r.is_active,
+      createdAt: iso(r.created_at),
+    };
   }
 
   async createEndpoint(orgId: string, url: string, eventTypes: EmailEventType[]) {

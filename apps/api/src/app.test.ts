@@ -419,11 +419,30 @@ describe('@mail/api', () => {
     const rotKeyJson = (await rotKey.json()) as { secret: string };
     assert.notEqual(rotKeyJson.secret, keyCreated.secret);
 
-    // 2. SMTP credential create & reveal-once password
+    // 2. Domain verify + SMTP credential create & reveal-once password
+    const p8DomRes = await fetch(`${baseUrl}/v1/domains`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ domainName: 'phase8.test', sendingEnabled: true, hostingEnabled: false }),
+    });
+    assert.equal(p8DomRes.status, 201);
+    const { domain: p8Dom } = (await p8DomRes.json()) as { domain: { id: string; verificationToken: string } };
+    mockTxtRecords.set('_mailplat-verify.phase8.test', [p8Dom.verificationToken]);
+    const p8VerRes = await fetch(`${baseUrl}/v1/domains/${p8Dom.id}/verify`, {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    assert.equal(p8VerRes.status, 200);
+
     const smtpRes = await fetch(`${baseUrl}/v1/smtp-credentials`, {
       method: 'POST',
       headers: authHeaders,
-      body: JSON.stringify({ allowedSenderPatterns: ['*@phase8.test'], maxRatePerMin: 200 }),
+      body: JSON.stringify({
+        name: 'Phase 8 SMTP',
+        domainId: p8Dom.id,
+        allowedSenderPatterns: ['*@phase8.test'],
+        maxRatePerMin: 200,
+      }),
     });
     assert.equal(smtpRes.status, 201);
     const smtpJson = (await smtpRes.json()) as {

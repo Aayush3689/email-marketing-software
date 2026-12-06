@@ -192,6 +192,9 @@ services:
       - ../../.env
     environment:
       RELEASE_TAG: ${RELEASE_TAG:-local}
+      SMTP_INTERNAL_HOST: ${SMTP_INTERNAL_HOST:-mail-engine}
+      SMTP_INTERNAL_PORT_STARTTLS: ${SMTP_INTERNAL_PORT_STARTTLS:-2587}
+      SMTP_INTERNAL_PORT_TLS: ${SMTP_INTERNAL_PORT_TLS:-2465}
     command: ["node", "apps/api/dist/index.js"]
     ports:
       - "127.0.0.1:4000:4000"

@@ -2,7 +2,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { EmailEventType } from '@mail/shared-types';
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireAuth, requireOrgRole } from '../auth/security.js';
+import {
+  type ApiKeyAuthenticator,
+  requireAuth,
+  requireAuthOrApiKey,
+  requireOrgRole,
+} from '../auth/security.js';
 import { AppError } from '../middleware/error-handler.js';
 import type { AsyncCompatible } from '../utils/async-store.js';
 import type { MarketingStore } from './campaigns.js';
@@ -480,11 +485,18 @@ export type AnalyticsStore = AsyncCompatible<InMemoryAnalyticsStore>;
 export function createAnalyticsRouter(deps: {
   store: AnalyticsStore;
   jwtSecret: string;
+  apiKeys?: ApiKeyAuthenticator | undefined;
 }): Router {
   const router = Router();
   const auth = requireAuth(deps.jwtSecret);
+  const readAuth = requireAuthOrApiKey({
+    jwtSecret: deps.jwtSecret,
+    apiKeys: deps.apiKeys,
+    requiredScope: 'analytics:read',
+    allowedOrgRoles: ['owner', 'admin', 'developer', 'read_only_analyst'],
+  });
 
-  router.get('/analytics/overview', auth, async (req, res) => {
+  router.get('/analytics/overview', readAuth, async (req, res) => {
     const orgId = req.auth!.orgId;
     if (!orgId) throw new AppError(403, 'NO_ORG', 'Organization context required');
     const range = rangeSchema.parse(req.query.range);
@@ -496,7 +508,7 @@ export function createAnalyticsRouter(deps: {
     res.json({ overview: await deps.store.getOverview(orgId, queryOpts) });
   });
 
-  router.get('/analytics/events', auth, async (req, res) => {
+  router.get('/analytics/events', readAuth, async (req, res) => {
     const orgId = req.auth!.orgId;
     if (!orgId) throw new AppError(403, 'NO_ORG', 'Organization context required');
     const range = rangeSchema.parse(req.query.range);
@@ -523,7 +535,7 @@ export function createAnalyticsRouter(deps: {
     res.json({ events: await deps.store.queryEvents(orgId, opts) });
   });
 
-  router.get('/analytics/export.csv', auth, async (req, res) => {
+  router.get('/analytics/export.csv', readAuth, async (req, res) => {
     const orgId = req.auth!.orgId;
     if (!orgId) throw new AppError(403, 'NO_ORG', 'Organization context required');
     const range = rangeSchema.parse(req.query.range);

@@ -3,6 +3,7 @@ import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import type { StructuredLogger } from './logger.js';
+import type { ApiKeyAuthenticator, ApiKeyUsageEvent } from './auth/security.js';
 import { AppError, createErrorHandler } from './middleware/error-handler.js';
 import { type AdminControlStore, createAdminRouter } from './routes/admin.js';
 import {
@@ -14,7 +15,16 @@ import {
 import { type AuthStore, createAuthRouter } from './routes/auth.js';
 import { type CampaignRecord, createMarketingRouter, type MarketingStore } from './routes/campaigns.js';
 import { createMarketingPlatformRouter } from './routes/marketing-platform.js';
-import { createCredentialsRouter, type CredentialsStore } from './routes/credentials.js';
+import {
+  createCredentialsRouter,
+  type CredentialsStore,
+  type SmtpRuntimeEndpointConfig,
+} from './routes/credentials.js';
+import {
+  createDeveloperRouter,
+  type DeveloperStore,
+  InMemoryDeveloperStore,
+} from './routes/developer.js';
 import {
   createDomainsRouter,
   type DomainStore,
@@ -51,7 +61,8 @@ import {
   createSenderIdentitiesRouter,
   type SenderIdentityStore,
 } from './routes/sender-identities.js';
-import { createWebhooksRouter, type WebhookStore } from './routes/webhooks.js';
+import { createWebhooksRouter, type deliverWebhookSigned, type WebhookStore } from './routes/webhooks.js';
+import type { runLiveSmtpConnectionTest } from './services/smtp-tester.js';
 
 export interface AppDependencies {
   corsOrigins: string[];
@@ -77,6 +88,10 @@ export interface AppDependencies {
   mtaDomainSync?: MtaDomainSyncClient;
   mailboxStore?: MailboxStore;
   credentialsStore?: CredentialsStore;
+  developerStore?: DeveloperStore;
+  smtpConfigResolver?: () => SmtpRuntimeEndpointConfig;
+  smtpConnectionTester?: typeof runLiveSmtpConnectionTest;
+  deliverWebhook?: typeof deliverWebhookSigned;
   marketingStore?: MarketingStore;
   senderIdentityStore?: SenderIdentityStore;
   webhookStore?: WebhookStore;
@@ -104,7 +119,7 @@ export function createApp(deps: AppDependencies): Express {
   });
   app.use('/v1', tenantCors);
   app.use('/admin/v1', adminCors);
-  app.use(express.json({ limit: '6mb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   app.use((req, res, next) => {
     const incomingId = req.header('x-request-id');
@@ -138,6 +153,18 @@ export function createApp(deps: AppDependencies): Express {
     });
   });
 
+  const apiKeysAuthenticator: ApiKeyAuthenticator | undefined = deps.credentialsStore
+    ? {
+        findActiveByHash: (h: string) => deps.credentialsStore!.findActiveByHash(h),
+        touchLastUsed: (id: string) => deps.credentialsStore!.touchLastUsed(id),
+        recordUsage: (ev: ApiKeyUsageEvent) => deps.credentialsStore!.recordUsage(ev),
+      }
+    : undefined;
+
+  const effectiveDeveloperStore: DeveloperStore | undefined =
+    deps.developerStore ??
+    (deps.credentialsStore ? new InMemoryDeveloperStore(deps.credentialsStore) : undefined);
+
   if (deps.jwtSecret && deps.authStore) {
     app.use('/v1', createAuthRouter({ store: deps.authStore, jwtSecret: deps.jwtSecret }));
   }
@@ -147,6 +174,7 @@ export function createApp(deps: AppDependencies): Express {
       createDomainsRouter({
         store: deps.domainStore,
         jwtSecret: deps.jwtSecret,
+        ...(apiKeysAuthenticator ? { apiKeys: apiKeysAuthenticator } : {}),
         ...(deps.dnsAdapter ? { dnsAdapter: deps.dnsAdapter } : {}),
         ...(deps.mtaDomainSync ? { mtaSync: deps.mtaDomainSync } : {}),
       })
@@ -184,7 +212,24 @@ export function createApp(deps: AppDependencies): Express {
   if (deps.jwtSecret && deps.credentialsStore) {
     app.use(
       '/v1',
-      createCredentialsRouter({ store: deps.credentialsStore, jwtSecret: deps.jwtSecret })
+      createCredentialsRouter({
+        store: deps.credentialsStore,
+        jwtSecret: deps.jwtSecret,
+        ...(deps.domainStore ? { domainStore: deps.domainStore } : {}),
+        ...(deps.smtpConfigResolver ? { smtpConfigResolver: deps.smtpConfigResolver } : {}),
+        ...(deps.smtpConnectionTester ? { smtpConnectionTester: deps.smtpConnectionTester } : {}),
+      })
+    );
+  }
+  if (deps.jwtSecret && effectiveDeveloperStore) {
+    app.use(
+      '/v1',
+      createDeveloperRouter({
+        store: effectiveDeveloperStore,
+        jwtSecret: deps.jwtSecret,
+        ...(apiKeysAuthenticator ? { apiKeys: apiKeysAuthenticator } : {}),
+        ...(deps.smtpConfigResolver ? { smtpConfigResolver: deps.smtpConfigResolver } : {}),
+      })
     );
   }
   const publicBaseUrl =
@@ -347,6 +392,7 @@ export function createApp(deps: AppDependencies): Express {
       createMarketingRouter({
         store: deps.marketingStore,
         jwtSecret: deps.jwtSecret,
+        ...(apiKeysAuthenticator ? { apiKeys: apiKeysAuthenticator } : {}),
         ...(deps.analyticsStore ? { analyticsStore: deps.analyticsStore } : {}),
         ...(deps.domainStore ? { domainStore: deps.domainStore } : {}),
         ...(deps.senderIdentityStore ? { senderIdentityStore: deps.senderIdentityStore } : {}),
@@ -398,12 +444,24 @@ export function createApp(deps: AppDependencies): Express {
     );
   }
   if (deps.jwtSecret && deps.webhookStore) {
-    app.use('/v1', createWebhooksRouter({ store: deps.webhookStore, jwtSecret: deps.jwtSecret }));
+    app.use(
+      '/v1',
+      createWebhooksRouter({
+        store: deps.webhookStore,
+        jwtSecret: deps.jwtSecret,
+        ...(apiKeysAuthenticator ? { apiKeys: apiKeysAuthenticator } : {}),
+        ...(deps.deliverWebhook ? { deliverWebhook: deps.deliverWebhook } : {}),
+      })
+    );
   }
   if (deps.jwtSecret && deps.analyticsStore) {
     app.use(
       '/v1',
-      createAnalyticsRouter({ store: deps.analyticsStore, jwtSecret: deps.jwtSecret })
+      createAnalyticsRouter({
+        store: deps.analyticsStore,
+        jwtSecret: deps.jwtSecret,
+        ...(apiKeysAuthenticator ? { apiKeys: apiKeysAuthenticator } : {}),
+      })
     );
   }
   if (deps.analyticsStore && deps.marketingStore) {
@@ -419,15 +477,26 @@ export function createApp(deps: AppDependencies): Express {
     const emailRouterDeps: Parameters<typeof createEmailsRouter>[0] = {
       ...deps.emails,
       ...(deps.jwtSecret ? { jwtSecret: deps.jwtSecret } : {}),
-      ...(deps.credentialsStore
+      ...(apiKeysAuthenticator ? { apiKeys: apiKeysAuthenticator } : {}),
+      ...(deps.domainStore ? { domainStore: deps.domainStore } : {}),
+      ...(deps.senderIdentityStore ? { senderIdentityStore: deps.senderIdentityStore } : {}),
+      ...(effectiveDeveloperStore instanceof InMemoryDeveloperStore
         ? {
-            apiKeys: {
-              findActiveByHash: (h) => deps.credentialsStore!.findActiveByHash(h),
-              touchLastUsed: (id) => deps.credentialsStore!.touchLastUsed(id),
+            onSubmitted: (entry) => {
+              effectiveDeveloperStore.recordSubmission({
+                messageId: entry.messageId,
+                organizationId: entry.organizationId,
+                domainId: entry.domainId,
+                domainName: entry.domainName,
+                sourceType: 'api',
+                from: entry.from,
+                recipients: entry.recipients,
+                subject: entry.subject,
+                apiKeyId: entry.apiKeyId ?? null,
+              });
             },
           }
         : {}),
-      ...(deps.domainStore ? { domainStore: deps.domainStore } : {}),
       ...(deps.marketingStore
         ? {
             filterSuppressedRecipients: async (orgId, emails) => {

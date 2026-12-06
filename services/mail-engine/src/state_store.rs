@@ -324,7 +324,11 @@ impl CredentialStore for PgCredentialStore {
     async fn find_credential(&self, username: &str) -> Option<CredentialRecord> {
         if let Some(pool) = &self.pg_pool {
             if let Ok(Some(row)) = sqlx::query(
-                r"SELECT c.username, c.password_hash, c.allowed_sender_patterns, (c.revoked_at IS NOT NULL OR o.status = 'suspended') AS is_revoked
+                r"SELECT c.id::text AS cred_id, c.organization_id::text AS org_id,
+                         c.username, c.password_hash, c.allowed_sender_patterns,
+                         c.max_rate_per_min,
+                         (c.revoked_at IS NOT NULL OR o.status = 'suspended') AS is_revoked,
+                         (c.expires_at IS NOT NULL AND c.expires_at <= NOW()) AS is_expired
                     FROM smtp_credentials c
                     JOIN organizations o ON o.id = c.organization_id
                    WHERE c.username = $1
@@ -336,15 +340,104 @@ impl CredentialStore for PgCredentialStore {
             {
                 let patterns: Vec<String> = row.try_get("allowed_sender_patterns").unwrap_or_default();
                 let is_revoked: bool = row.try_get("is_revoked").unwrap_or(true);
+                let is_expired: bool = row.try_get("is_expired").unwrap_or(false);
+                let max_rate: i32 = row.try_get("max_rate_per_min").unwrap_or(300);
                 return Some(CredentialRecord {
                     username: row.try_get("username").unwrap_or_else(|_| username.to_string()),
                     password_hash: row.try_get("password_hash").unwrap_or_default(),
                     allowed_sender_patterns: patterns,
                     is_revoked,
+                    credential_id: row.try_get::<String, _>("cred_id").ok(),
+                    organization_id: row.try_get::<String, _>("org_id").ok(),
+                    max_rate_per_min: u32::try_from(max_rate.max(0)).unwrap_or(300),
+                    is_expired,
                 });
             }
         }
         self.fallback.find_credential(username).await
+    }
+
+    async fn record_auth_result(
+        &self,
+        username: &str,
+        credential_id: Option<&str>,
+        organization_id: Option<&str>,
+        success: bool,
+    ) {
+        let Some(pool) = &self.pg_pool else {
+            return;
+        };
+        if success {
+            let _ = sqlx::query(
+                "UPDATE smtp_credentials SET last_used_at = NOW() WHERE username = $1",
+            )
+            .bind(username)
+            .execute(pool)
+            .await;
+        } else {
+            let _ = sqlx::query(
+                "UPDATE smtp_credentials SET failed_auth_count = failed_auth_count + 1, last_auth_failure_at = NOW() WHERE username = $1",
+            )
+            .bind(username)
+            .execute(pool)
+            .await;
+        }
+
+        if let (Some(cred_str), Some(org_str)) = (credential_id, organization_id) {
+            if let (Ok(cred_uuid), Ok(org_uuid)) =
+                (Uuid::parse_str(cred_str), Uuid::parse_str(org_str))
+            {
+                let _ = sqlx::query(
+                    r"INSERT INTO credential_usage_buckets (
+                        organization_id, credential_type, credential_id, bucket_hour,
+                        auth_attempts, auth_success, auth_failure, smtp_sessions
+                      ) VALUES ($1, 'smtp', $2, date_trunc('hour', NOW()), 1, $3, $4, $3)
+                      ON CONFLICT (organization_id, credential_type, credential_id, bucket_hour)
+                      DO UPDATE SET
+                        auth_attempts = credential_usage_buckets.auth_attempts + 1,
+                        auth_success = credential_usage_buckets.auth_success + $3,
+                        auth_failure = credential_usage_buckets.auth_failure + $4,
+                        smtp_sessions = credential_usage_buckets.smtp_sessions + $3",
+                )
+                .bind(org_uuid)
+                .bind(cred_uuid)
+                .bind(if success { 1_i64 } else { 0_i64 })
+                .bind(if success { 0_i64 } else { 1_i64 })
+                .execute(pool)
+                .await;
+            }
+        }
+    }
+
+    async fn record_submission_telemetry(
+        &self,
+        credential_id: Option<&str>,
+        organization_id: Option<&str>,
+        rate_limited: bool,
+    ) {
+        let Some(pool) = &self.pg_pool else {
+            return;
+        };
+        if let (Some(cred_str), Some(org_str)) = (credential_id, organization_id) {
+            if let (Ok(cred_uuid), Ok(org_uuid)) =
+                (Uuid::parse_str(cred_str), Uuid::parse_str(org_str))
+            {
+                let _ = sqlx::query(
+                    r"INSERT INTO credential_usage_buckets (
+                        organization_id, credential_type, credential_id, bucket_hour,
+                        rate_limit_hits
+                      ) VALUES ($1, 'smtp', $2, date_trunc('hour', NOW()), $3)
+                      ON CONFLICT (organization_id, credential_type, credential_id, bucket_hour)
+                      DO UPDATE SET
+                        rate_limit_hits = credential_usage_buckets.rate_limit_hits + $3",
+                )
+                .bind(org_uuid)
+                .bind(cred_uuid)
+                .bind(if rate_limited { 1_i64 } else { 0_i64 })
+                .execute(pool)
+                .await;
+            }
+        }
     }
 }
 
@@ -443,6 +536,28 @@ impl DomainDirectory for PgDomainDirectory {
         }
 
         self.fallback.classify_recipient(&lower).await
+    }
+
+    async fn can_send_from_domain(&self, domain: &str) -> bool {
+        let Some(pool) = &self.pg_pool else {
+            return true;
+        };
+        let lower = domain.trim().to_ascii_lowercase();
+        sqlx::query(
+            r"SELECT 1
+                FROM domains
+               WHERE LOWER(domain_name::text) = $1
+                 AND ownership_verified_at IS NOT NULL
+                 AND sending_enabled = TRUE
+                 AND is_suspended = FALSE
+               LIMIT 1",
+        )
+        .bind(lower)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
     }
 }
 

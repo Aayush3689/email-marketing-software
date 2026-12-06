@@ -6,7 +6,7 @@ import net from 'node:net';
 import type { EmailEventType } from '@mail/shared-types';
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireAuth, requireOrgRole } from '../auth/security.js';
+import { requireAuthOrApiKey, type ApiKeyAuthenticator } from '../auth/security.js';
 import { AppError } from '../middleware/error-handler.js';
 import type { AsyncCompatible } from '../utils/async-store.js';
 
@@ -47,6 +47,12 @@ export class InMemoryWebhookStore {
     return [...this.endpoints.values()]
       .filter((w) => w.organizationId === orgId)
       .map(({ signingSecret: _s, ...pub }) => pub);
+  }
+
+  getEndpointWithSecret(orgId: string, id: string): WebhookEndpointRecord | null {
+    const found = this.endpoints.get(id);
+    if (!found || found.organizationId !== orgId) return null;
+    return { ...found };
   }
 
   createEndpoint(orgId: string, url: string, eventTypes: EmailEventType[]) {
@@ -226,31 +232,122 @@ export async function deliverWebhookSigned(
   });
 }
 
+const testWebhookSchema = z.object({
+  eventType: z
+    .enum([
+      'accepted',
+      'delivered',
+      'deferred',
+      'bounced',
+      'rejected',
+      'complained',
+      'unsubscribed',
+      'opened',
+      'clicked',
+    ])
+    .optional(),
+});
+
 export function createWebhooksRouter(deps: {
   store: WebhookStore;
   jwtSecret: string;
+  apiKeys?: ApiKeyAuthenticator | undefined;
+  deliverWebhook?: typeof deliverWebhookSigned | undefined;
 }): Router {
   const router = Router();
-  const auth = requireAuth(deps.jwtSecret);
+  const readAuth = requireAuthOrApiKey({
+    jwtSecret: deps.jwtSecret,
+    apiKeys: deps.apiKeys,
+    requiredScope: 'webhooks:manage',
+    allowedOrgRoles: ['owner', 'admin', 'developer', 'read_only_analyst'],
+  });
+  const writeAuth = requireAuthOrApiKey({
+    jwtSecret: deps.jwtSecret,
+    apiKeys: deps.apiKeys,
+    requiredScope: 'webhooks:manage',
+    allowedOrgRoles: ['owner', 'admin', 'developer'],
+  });
+  const deliver = deps.deliverWebhook ?? deliverWebhookSigned;
 
-  router.get('/webhooks', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
+  router.get('/webhooks', readAuth, async (req, res) => {
     res.json({ webhooks: await deps.store.listEndpoints(req.auth!.orgId!) });
   });
 
-  router.post('/webhooks', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
+  router.post('/webhooks', writeAuth, async (req, res) => {
     const parsed = createWebhookSchema.parse(req.body);
     await assertPublicWebhookUrl(parsed.url);
     const created = await deps.store.createEndpoint(req.auth!.orgId!, parsed.url, parsed.eventTypes);
     res.status(201).json(created);
   });
 
-  router.post('/webhooks/:id/rotate', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
+  router.post('/webhooks/:id/rotate', writeAuth, async (req, res) => {
     const rotated = await deps.store.rotateSecret(req.auth!.orgId!, String(req.params.id ?? ''));
     if (!rotated) throw new AppError(404, 'NOT_FOUND', 'Webhook endpoint not found');
     res.json(rotated);
   });
 
-  router.get('/webhooks/deliveries', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
+  router.post('/webhooks/:id/test', writeAuth, async (req, res) => {
+    const orgId = req.auth!.orgId!;
+    const webhookId = String(req.params.id ?? '');
+    const parsed = testWebhookSchema.parse(req.body ?? {});
+    const endpoint = await deps.store.getEndpointWithSecret(orgId, webhookId);
+    if (!endpoint) throw new AppError(404, 'NOT_FOUND', 'Webhook endpoint not found');
+
+    const eventType: EmailEventType =
+      parsed.eventType ?? endpoint.eventTypes[0] ?? 'delivered';
+    const deliveryId = randomUUID();
+    const payload: Record<string, unknown> = {
+      eventId: randomUUID(),
+      eventType,
+      timestamp: new Date().toISOString(),
+      test: true,
+      organizationId: orgId,
+      data: {
+        messageId: randomUUID(),
+        recipientEmail: 'developer-test@example.com',
+        subject: 'FastConnect Webhook Test Delivery',
+        smtpCode: eventType === 'delivered' ? 250 : eventType === 'bounced' ? 550 : null,
+        detail: `Test webhook event dispatched from Developer Integration Center (${eventType})`,
+      },
+    };
+
+    let delivered = false;
+    let httpStatus: number | null = null;
+    let errorMessage: string | null = null;
+    try {
+      const outcome = await deliver(endpoint, payload);
+      httpStatus = outcome.status;
+      delivered = outcome.ok;
+      if (!outcome.ok) {
+        errorMessage = `Endpoint responded with HTTP ${outcome.status}`;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : 'Webhook test delivery failed';
+    }
+
+    await deps.store.recordDelivery({
+      id: deliveryId,
+      webhookId: endpoint.id,
+      organizationId: orgId,
+      eventType,
+      attemptCount: 1,
+      httpStatus,
+      status: delivered ? 'delivered' : 'failed',
+      createdAt: new Date().toISOString(),
+    });
+
+    res.json({
+      deliveryId,
+      webhookId: endpoint.id,
+      eventType,
+      delivered,
+      httpStatus,
+      signatureHeader: 'X-MailForge-Signature',
+      errorMessage,
+    });
+  });
+
+  router.get('/webhooks/deliveries', readAuth, async (req, res) => {
     res.json({ deliveries: await deps.store.listDeliveries(req.auth!.orgId!) });
   });
 

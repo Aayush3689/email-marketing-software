@@ -27,6 +27,16 @@ const envSchema = z.object({
   MAIL_ENGINE_CONTROL_URL: z.string().min(1).optional(),
   MAIL_ENGINE_CONTROL_TOKEN: z.string().min(1).optional(),
   MAIL_HELO_DOMAIN: z.string().min(3).default('mx1.fastconnect.in'),
+  SMTP_PUBLIC_HOST: z.string().min(3).optional(),
+  SMTP_PUBLIC_PORT_STARTTLS: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_PUBLIC_PORT_TLS: z.coerce.number().int().min(1).max(65535).default(465),
+  SMTP_INTERNAL_HOST: z.string().min(1).optional(),
+  SMTP_INTERNAL_PORT_STARTTLS: z.coerce.number().int().min(1).max(65535).default(2587),
+  SMTP_INTERNAL_PORT_TLS: z.coerce.number().int().min(1).max(65535).default(2465),
+  SMTP_TEST_REJECT_UNAUTHORIZED: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
   MAIL_PUBLIC_IP: z.string().min(3).optional(),
   SPF_INCLUDE_DOMAIN: z.string().min(3).optional(),
   TRACKING_CNAME_TARGET: z.string().min(3).optional(),

@@ -10,6 +10,7 @@ import { InMemoryAnalyticsStore } from './routes/analytics.js';
 import { InMemoryAuthStore } from './routes/auth.js';
 import { InMemoryMarketingStore } from './routes/campaigns.js';
 import { InMemoryCredentialsStore } from './routes/credentials.js';
+import { InMemoryDeveloperStore, PgDeveloperStore } from './routes/developer.js';
 import {
   createHttpMtaSyncClient,
   InMemoryDomainStore,
@@ -55,6 +56,9 @@ const mailboxStore = useInMemory ? new InMemoryMailboxStore() : new PgMailboxSto
 const credentialsStore = useInMemory
   ? new InMemoryCredentialsStore()
   : new PgCredentialsStore(pgPool);
+const developerStore = useInMemory
+  ? new InMemoryDeveloperStore(credentialsStore)
+  : new PgDeveloperStore(pgPool, credentialsStore);
 const marketingStore = useInMemory ? new InMemoryMarketingStore() : new PgMarketingPlatformStore(pgPool);
 const senderIdentityStore = useInMemory
   ? new InMemorySenderIdentityStore(domainStore)
@@ -121,6 +125,43 @@ const app = createApp({
   mtaDomainSync,
   mailboxStore,
   credentialsStore,
+  developerStore,
+  smtpConfigResolver: () => {
+    const host =
+      config.SMTP_PUBLIC_HOST?.trim() ||
+      config.MAIL_HELO_DOMAIN.trim() ||
+      (config.PRIMARY_DOMAIN ? `mx1.${config.PRIMARY_DOMAIN.trim()}` : 'mx1.fastconnect.in');
+    const connectHost = config.SMTP_INTERNAL_HOST?.trim() || host;
+    const connectStarttlsPort = config.SMTP_INTERNAL_HOST?.trim()
+      ? config.SMTP_INTERNAL_PORT_STARTTLS
+      : config.SMTP_PUBLIC_PORT_STARTTLS;
+    const connectTlsPort = config.SMTP_INTERNAL_HOST?.trim()
+      ? config.SMTP_INTERNAL_PORT_TLS
+      : config.SMTP_PUBLIC_PORT_TLS;
+    const rejectUnauthorized =
+      config.SMTP_TEST_REJECT_UNAUTHORIZED ?? !config.SMTP_INTERNAL_HOST?.trim();
+    return {
+      connectionInfo: {
+        host,
+        starttlsPort: config.SMTP_PUBLIC_PORT_STARTTLS,
+        implicitTlsPort: config.SMTP_PUBLIC_PORT_TLS,
+        authRequired: true,
+        authMethods: ['PLAIN', 'LOGIN'],
+        tlsRequired: true,
+        starttlsSupported: true,
+        implicitTlsSupported: true,
+        notes: [
+          `STARTTLS upgrades plaintext submission on port ${config.SMTP_PUBLIC_PORT_STARTTLS} before advertising AUTH PLAIN / LOGIN.`,
+          `Implicit TLS negotiates encryption immediately on connect on port ${config.SMTP_PUBLIC_PORT_TLS}.`,
+          'Your MAIL FROM sender address must match both the credential sender pattern and a verified sending domain.',
+        ],
+      },
+      connectHost,
+      connectStarttlsPort,
+      connectTlsPort,
+      rejectUnauthorized,
+    };
+  },
   marketingStore,
   senderIdentityStore,
   webhookStore,

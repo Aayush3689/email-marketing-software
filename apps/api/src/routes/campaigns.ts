@@ -27,7 +27,12 @@ import type {
 import { audienceSelectionSchema, emailAddressSchema } from '@mail/validation';
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireAuth, requireOrgRole } from '../auth/security.js';
+import {
+  type ApiKeyAuthenticator,
+  requireAuth,
+  requireAuthOrApiKey,
+  requireOrgRole,
+} from '../auth/security.js';
 import { AppError } from '../middleware/error-handler.js';
 import {
   type ActivityLookup,
@@ -1970,6 +1975,7 @@ const updateCampaignSchema = createCampaignSchema.partial().extend({
 export function createMarketingRouter(deps: {
   store: MarketingStore;
   jwtSecret: string;
+  apiKeys?: ApiKeyAuthenticator | undefined;
   analyticsStore?: AnalyticsStore;
   domainStore?: DomainStore;
   senderIdentityStore?: SenderIdentityStore;
@@ -1989,6 +1995,18 @@ export function createMarketingRouter(deps: {
 }): Router {
   const router = Router();
   const auth = requireAuth(deps.jwtSecret);
+  const campaignReadAuth = requireAuthOrApiKey({
+    jwtSecret: deps.jwtSecret,
+    apiKeys: deps.apiKeys,
+    requiredScope: 'campaigns:send',
+    allowedOrgRoles: ['owner', 'admin', 'developer', 'read_only_analyst'],
+  });
+  const campaignSendAuth = requireAuthOrApiKey({
+    jwtSecret: deps.jwtSecret,
+    apiKeys: deps.apiKeys,
+    requiredScope: 'campaigns:send',
+    allowedOrgRoles: ['owner', 'admin', 'developer'],
+  });
 
   router.get('/templates', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
     const includeArchived = req.query.includeArchived === 'true';
@@ -2068,11 +2086,11 @@ export function createMarketingRouter(deps: {
     res.status(201).json(result);
   });
 
-  router.get('/campaigns', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
+  router.get('/campaigns', campaignReadAuth, async (req, res) => {
     res.json({ campaigns: await deps.store.listCampaigns(req.auth!.orgId!) });
   });
 
-  router.get('/campaigns/:id', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
+  router.get('/campaigns/:id', campaignReadAuth, async (req, res) => {
     const campaigns = await deps.store.listCampaigns(req.auth!.orgId!);
     const campaign = campaigns.find((c) => c.id === String(req.params.id ?? ''));
     if (!campaign) throw new AppError(404, 'NOT_FOUND', 'Campaign not found');
@@ -2105,7 +2123,7 @@ export function createMarketingRouter(deps: {
     return res.json({ estimate, sample: eligible.slice(0, 10) });
   });
 
-  router.post('/campaigns', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
+  router.post('/campaigns', campaignSendAuth, async (req, res) => {
     const orgId = req.auth!.orgId!;
     const parsed = createCampaignSchema.parse(req.body);
     let effectiveInput: Parameters<MarketingStore['createCampaign']>[0] = {
@@ -2312,14 +2330,14 @@ export function createMarketingRouter(deps: {
     res.json({ sent: true, toEmail: body.toEmail });
   });
 
-  router.get('/campaigns/:id/analytics', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
+  router.get('/campaigns/:id/analytics', campaignReadAuth, async (req, res) => {
     if (!deps.store.getBroadcastAnalytics) throw new AppError(501, 'NOT_SUPPORTED', 'Broadcast analytics unavailable');
     const summary = await deps.store.getBroadcastAnalytics(req.auth!.orgId!, String(req.params.id ?? ''), deps.analyticsStore);
     if (!summary) throw new AppError(404, 'NOT_FOUND', 'Campaign not found');
     res.json({ analytics: summary });
   });
 
-  router.post('/campaigns/:id/:action', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
+  router.post('/campaigns/:id/:action', campaignSendAuth, async (req, res) => {
     const action = String(req.params.action ?? '');
     const id = String(req.params.id ?? '');
     const orgId = req.auth!.orgId!;

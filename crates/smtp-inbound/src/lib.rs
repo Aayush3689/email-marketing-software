@@ -3,9 +3,10 @@
 
 pub mod processor;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 pub use processor::{
@@ -28,12 +29,16 @@ pub enum ListenerRole {
 }
 
 /// Stored SMTP submission credential record.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CredentialRecord {
     pub username: String,
     pub password_hash: String,
     pub allowed_sender_patterns: Vec<String>,
     pub is_revoked: bool,
+    pub credential_id: Option<String>,
+    pub organization_id: Option<String>,
+    pub max_rate_per_min: u32,
+    pub is_expired: bool,
 }
 
 /// Classification of a `RCPT TO` target during Port 25 MX reception.
@@ -45,17 +50,41 @@ pub enum RecipientRouting {
     ExternalDomain,
 }
 
-/// Lookup interface for SMTP submission credentials.
+/// Lookup interface for SMTP submission credentials and telemetry callbacks.
 pub trait CredentialStore: Send + Sync {
     fn find_credential(
         &self,
         username: &str,
     ) -> impl Future<Output = Option<CredentialRecord>> + Send;
+
+    fn record_auth_result(
+        &self,
+        _username: &str,
+        _credential_id: Option<&str>,
+        _organization_id: Option<&str>,
+        _success: bool,
+    ) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
+    fn record_submission_telemetry(
+        &self,
+        _credential_id: Option<&str>,
+        _organization_id: Option<&str>,
+        _rate_limited: bool,
+    ) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
 }
 
 /// Lookup interface for hosted domains, mailboxes, and feedback addresses.
 pub trait DomainDirectory: Send + Sync {
     fn classify_recipient(&self, email: &str) -> impl Future<Output = RecipientRouting> + Send;
+
+    /// Verifies that a domain is ownership-verified, sending-enabled, and not suspended.
+    fn can_send_from_domain(&self, _domain: &str) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
 }
 
 /// Sink called after `DATA` completes and passes all policy checks.
@@ -305,6 +334,7 @@ pub struct IngressPolicyHandler<C, D, S> {
     credentials: Arc<C>,
     directory: Arc<D>,
     rate_limiter: IngressRateLimiter,
+    cred_msg_windows: Mutex<HashMap<String, VecDeque<Instant>>>,
     sink: Arc<S>,
 }
 
@@ -322,8 +352,32 @@ impl<C, D, S> IngressPolicyHandler<C, D, S> {
             credentials,
             directory,
             rate_limiter,
+            cred_msg_windows: Mutex::new(HashMap::new()),
             sink,
         }
+    }
+
+    fn check_and_record_credential_rate(&self, username: &str, max_per_min: u32) -> bool {
+        if max_per_min == 0 {
+            return true;
+        }
+        let Ok(mut guard) = self.cred_msg_windows.lock() else {
+            return true;
+        };
+        let now = Instant::now();
+        let cutoff = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
+        if guard.len() > 10_000 {
+            guard.retain(|_, q| q.back().is_some_and(|ts| *ts >= cutoff));
+        }
+        let q = guard.entry(username.to_ascii_lowercase()).or_default();
+        while q.front().is_some_and(|&ts| ts < cutoff) {
+            q.pop_front();
+        }
+        if q.len() >= max_per_min as usize {
+            return false;
+        }
+        q.push_back(now);
+        true
     }
 }
 
@@ -361,6 +415,9 @@ where
 
         let Some(record) = self.credentials.find_credential(username).await else {
             let _ = self.rate_limiter.record_auth_failure(ip);
+            self.credentials
+                .record_auth_result(username, None, None, false)
+                .await;
             return Err(SmtpResponse::single(
                 535,
                 Some("5.7.8"),
@@ -368,8 +425,16 @@ where
             ));
         };
 
-        if record.is_revoked {
+        if record.is_revoked || record.is_expired {
             let _ = self.rate_limiter.record_auth_failure(ip);
+            self.credentials
+                .record_auth_result(
+                    username,
+                    record.credential_id.as_deref(),
+                    record.organization_id.as_deref(),
+                    false,
+                )
+                .await;
             return Err(SmtpResponse::single(
                 535,
                 Some("5.7.8"),
@@ -389,6 +454,15 @@ where
         })
         .await
         .unwrap_or(false);
+
+        self.credentials
+            .record_auth_result(
+                username,
+                record.credential_id.as_deref(),
+                record.organization_id.as_deref(),
+                verified,
+            )
+            .await;
 
         if verified {
             self.rate_limiter.record_auth_success(ip);
@@ -446,7 +520,7 @@ where
                 ));
             };
 
-            if record.is_revoked {
+            if record.is_revoked || record.is_expired {
                 return Err(SmtpResponse::single(
                     535,
                     Some("5.7.8"),
@@ -459,6 +533,31 @@ where
                     553,
                     Some("5.7.1"),
                     "Sender address rejected: not owned by authenticated user",
+                ));
+            }
+
+            if let Some((_, sender_domain)) = sender.rsplit_once('@') {
+                if !self.directory.can_send_from_domain(sender_domain).await {
+                    return Err(SmtpResponse::single(
+                        550,
+                        Some("5.7.1"),
+                        "Sending domain is unverified, disabled, or suspended",
+                    ));
+                }
+            }
+
+            if !self.check_and_record_credential_rate(user, record.max_rate_per_min) {
+                self.credentials
+                    .record_submission_telemetry(
+                        record.credential_id.as_deref(),
+                        record.organization_id.as_deref(),
+                        true,
+                    )
+                    .await;
+                return Err(SmtpResponse::single(
+                    421,
+                    Some("4.7.0"),
+                    "SMTP credential per-minute rate limit exceeded; try again later",
                 ));
             }
         }
@@ -636,6 +735,7 @@ mod tests {
             password_hash: hash_password(password),
             allowed_sender_patterns: patterns,
             is_revoked: false,
+            ..CredentialRecord::default()
         });
         let dir = Arc::new(InMemoryDomainDirectory::default());
         let sink = Arc::new(TestSink::default());
@@ -855,6 +955,7 @@ mod tests {
             password_hash: hash_password("pass12345"),
             allowed_sender_patterns: vec!["me@org.test".to_string()],
             is_revoked: false,
+            ..CredentialRecord::default()
         });
         let dir = Arc::new(InMemoryDomainDirectory::default());
         let sink = Arc::new(TestSink::default());
@@ -1060,5 +1161,109 @@ mod tests {
         ));
 
         mock_lmtp.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn expired_revoked_and_rate_limited_credentials_are_enforced() {
+        let (cert_pem, key_pem, client_cfg) = generate_test_tls();
+        let acceptor = build_tls_acceptor_from_pem(&cert_pem, &key_pem).unwrap();
+
+        let creds = Arc::new(InMemoryCredentialStore::default());
+        creds.insert(CredentialRecord {
+            username: "expired_user".to_string(),
+            password_hash: hash_password("pass12345"),
+            allowed_sender_patterns: vec!["*@verified.org".to_string()],
+            is_revoked: false,
+            is_expired: true,
+            ..CredentialRecord::default()
+        });
+        creds.insert(CredentialRecord {
+            username: "limited_user".to_string(),
+            password_hash: hash_password("pass12345"),
+            allowed_sender_patterns: vec!["*@verified.org".to_string()],
+            is_revoked: false,
+            max_rate_per_min: 1,
+            credential_id: Some("cred-1".to_string()),
+            organization_id: Some("org-1".to_string()),
+            ..CredentialRecord::default()
+        });
+
+        let dir = Arc::new(InMemoryDomainDirectory::default());
+        let sink = Arc::new(TestSink::default());
+        let policy = Arc::new(IngressPolicyHandler::new(
+            ListenerRole::AuthenticatedSubmission,
+            creds,
+            dir,
+            IngressRateLimiter::new(RateLimitConfig::default()),
+            sink,
+        ));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = watch::channel(false);
+        let srv = tokio::spawn(serve_listener(
+            listener,
+            SmtpServerConfig {
+                bind_addr: addr,
+                session_config: SessionConfig {
+                    server_domain: "smtps.platform.test".to_string(),
+                    advertise_starttls: false,
+                    advertise_auth: true,
+                    require_tls_for_auth: true,
+                    ..SessionConfig::default()
+                },
+                tls_mode: ListenerTlsMode::ImplicitTls(acceptor),
+                ..SmtpServerConfig::default()
+            },
+            policy,
+            Arc::new(MetricsRegistry::new().unwrap()),
+            rx,
+        ));
+
+        let connector = TlsConnector::from(Arc::new(client_cfg));
+        let tls = connector
+            .connect(
+                ServerName::try_from("mail.test.local").unwrap(),
+                TcpStream::connect(addr).await.unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut r = BufReader::new(tls);
+        assert!(read_line(&mut r).await.starts_with("220 "));
+        r.get_mut().write_all(b"EHLO app.local\r\n").await.unwrap();
+        let _ = read_ehlo(&mut r).await;
+
+        // Expired credential must fail 535
+        let expired_tok = BASE64.encode(b"\0expired_user\0pass12345");
+        r.get_mut()
+            .write_all(format!("AUTH PLAIN {expired_tok}\r\n").as_bytes())
+            .await
+            .unwrap();
+        assert!(read_line(&mut r).await.starts_with("535 "));
+
+        // Rate-limited credential succeeds auth + 1st MAIL FROM, then 2nd MAIL FROM triggers 421
+        let limited_tok = BASE64.encode(b"\0limited_user\0pass12345");
+        r.get_mut()
+            .write_all(format!("AUTH PLAIN {limited_tok}\r\n").as_bytes())
+            .await
+            .unwrap();
+        assert!(read_line(&mut r).await.starts_with("235 "));
+
+        r.get_mut()
+            .write_all(b"MAIL FROM:<hello@verified.org>\r\nRSET\r\n")
+            .await
+            .unwrap();
+        assert!(read_line(&mut r).await.starts_with("250 "));
+        assert!(read_line(&mut r).await.starts_with("250 "));
+
+        r.get_mut()
+            .write_all(b"MAIL FROM:<hello@verified.org>\r\nQUIT\r\n")
+            .await
+            .unwrap();
+        assert!(read_line(&mut r).await.starts_with("421 "));
+        assert!(read_line(&mut r).await.starts_with("221 "));
+
+        let _ = tx.send(true);
+        srv.await.unwrap().unwrap();
     }
 }

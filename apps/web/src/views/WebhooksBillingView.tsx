@@ -1,7 +1,7 @@
 import type { EmailEventType } from '@mail/shared-types';
 import { Badge, Button, Card, EmptyState, Input } from '@mail/ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, CreditCard, RotateCw, Webhook } from 'lucide-react';
+import { Check, CreditCard, FlaskConical, RotateCw, Webhook } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { RevealSecretDialog } from '../components/RevealSecretDialog.js';
@@ -70,6 +70,19 @@ export function WebhooksBillingView({ mode }: { mode: 'webhooks' | 'billing' }) 
       setRevealedSecret(res.signingSecret);
       await queryClient.invalidateQueries({ queryKey: ['webhooks'] });
     },
+  });
+
+  const testWebhook = useMutation({
+    mutationFn: (id: string) => api.testWebhook(id),
+    onSuccess: async (res) => {
+      if (res.delivered) {
+        toast.success(`Test webhook (${res.eventType}) delivered (HTTP ${res.httpStatus})`);
+      } else {
+        toast.error(res.errorMessage ?? `Test webhook failed (${res.httpStatus ?? 'error'})`);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['webhook-deliveries'] });
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Test webhook failed'),
   });
 
   const upgradePlan = useMutation({
@@ -168,9 +181,19 @@ export function WebhooksBillingView({ mode }: { mode: 'webhooks' | 'billing' }) 
                         ))}
                       </div>
                     </div>
-                    <Button variant="ghost" size="sm" onClick={() => rotateWebhook.mutate(wh.id)}>
-                      <RotateCw className="h-3.5 w-3.5" /> Rotate
-                    </Button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={testWebhook.isPending}
+                        onClick={() => testWebhook.mutate(wh.id)}
+                      >
+                        <FlaskConical className="h-3.5 w-3.5" /> Test
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => rotateWebhook.mutate(wh.id)}>
+                        <RotateCw className="h-3.5 w-3.5" /> Rotate
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>

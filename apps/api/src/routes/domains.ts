@@ -22,7 +22,12 @@ import {
   verifyRecordRequestSchema,
 } from '@mail/validation';
 import { Router } from 'express';
-import { requireAuth, requireOrgRole } from '../auth/security.js';
+import {
+  type ApiKeyAuthenticator,
+  requireAuth,
+  requireAuthOrApiKey,
+  requireOrgRole,
+} from '../auth/security.js';
 import { AppError } from '../middleware/error-handler.js';
 import { generateDomainDkimKeyPair } from '../services/dkim-service.js';
 import {
@@ -1031,12 +1036,19 @@ function nextSelectorName(existing: StoredDkimKeyRecord[]): string {
 export function createDomainsRouter(deps: {
   store: DomainStore;
   jwtSecret: string;
+  apiKeys?: ApiKeyAuthenticator | undefined;
   dnsAdapter?: DnsLookupAdapter;
   mtaSync?: MtaDomainSyncClient;
   verifyRateLimitPerMin?: number;
 }): Router {
   const router = Router();
   const auth = requireAuth(deps.jwtSecret);
+  const readAuth = requireAuthOrApiKey({
+    jwtSecret: deps.jwtSecret,
+    apiKeys: deps.apiKeys,
+    requiredScope: 'domains:read',
+    allowedOrgRoles: ['owner', 'admin', 'developer', 'read_only_analyst'],
+  });
   const dnsAdapter = deps.dnsAdapter ?? createNodeDnsAdapter(Number(process.env.DNS_CHECK_TIMEOUT_MS || 3500));
   const mtaSync = deps.mtaSync;
   const verifyRateLimitPerMin =
@@ -1131,7 +1143,7 @@ export function createDomainsRouter(deps: {
     return { report, historyItem, updatedDomain, infra: live.infra, heloIps: live.heloIps };
   }
 
-  router.get('/domains', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
+  router.get('/domains', readAuth, async (req, res) => {
     const orgId = req.auth?.orgId;
     if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');
     const allDomains = await deps.store.listDomains(orgId);
@@ -1224,7 +1236,7 @@ export function createDomainsRouter(deps: {
     });
   });
 
-  router.get('/domains/:domainId', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
+  router.get('/domains/:domainId', readAuth, async (req, res) => {
     const orgId = req.auth?.orgId;
     const domainId = String(req.params.domainId ?? '');
     if (!orgId) throw new AppError(400, 'NO_ORG', 'Organization context required');

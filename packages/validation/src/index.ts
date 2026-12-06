@@ -50,6 +50,13 @@ export const domainNameSchema = z
 
 const noCrlf = (val: string) => !/[\r\n\0]/.test(val);
 
+export const emailAttachmentSchema = z.object({
+  filename: z.string().trim().min(1).max(255).refine(noCrlf, 'Filename contains invalid characters'),
+  contentType: z.string().trim().min(3).max(120).refine(noCrlf, 'Content-Type contains invalid characters'),
+  contentBase64: z.string().min(1).max(14_000_000),
+  contentId: z.string().trim().max(128).optional(),
+});
+
 export const sendEmailRequestSchema = z
   .object({
     from: emailAddressSchema,
@@ -58,6 +65,7 @@ export const sendEmailRequestSchema = z
     bcc: z.array(emailAddressSchema).max(50).optional(),
     replyTo: emailAddressSchema.optional(),
     domainId: z.string().min(1).max(128).optional(),
+    senderIdentityId: z.string().min(1).max(128).optional(),
     subject: z
       .string()
       .min(1)
@@ -71,6 +79,7 @@ export const sendEmailRequestSchema = z
         z.string().max(998).refine(noCrlf, 'Header value contains invalid control characters')
       )
       .optional(),
+    attachments: z.array(emailAttachmentSchema).max(10).optional(),
     idempotencyKey: z.string().min(8).max(128).optional(),
     trackOpens: z.boolean().optional(),
     trackClicks: z.boolean().optional(),
@@ -80,6 +89,43 @@ export const sendEmailRequestSchema = z
   });
 
 export type SendEmailRequest = z.infer<typeof sendEmailRequestSchema>;
+
+export const apiKeyScopeSchema = z.enum([
+  'emails:send',
+  'campaigns:send',
+  'domains:read',
+  'activity:read',
+  'analytics:read',
+  'webhooks:manage',
+]);
+
+export const createApiKeyRequestSchema = z.object({
+  name: z.string().trim().min(2, 'Key name must be at least 2 characters').max(80),
+  environment: z.enum(['production', 'test']).default('production'),
+  scopes: z.array(apiKeyScopeSchema).min(1, 'Select at least one permission scope'),
+  allowedDomains: z.array(domainNameSchema).max(50).default([]),
+  ipAllowlist: z.array(z.string().trim().min(3).max(64)).max(50).default([]),
+  rateLimitRpm: z.number().int().min(10).max(60000).default(600),
+  expiresAt: z.string().datetime().nullable().optional(),
+});
+
+export const createSmtpCredentialRequestSchema = z.object({
+  name: z.string().trim().min(2, 'Credential name must be at least 2 characters').max(80).optional(),
+  environment: z.enum(['production', 'test']).default('production'),
+  domainId: z.string().trim().min(1).max(128).nullable().default(null),
+  allowedSenderPatterns: z.array(z.string().trim().min(3).max(255)).min(1).max(25),
+  maxRatePerMin: z.number().int().min(1).max(10000).default(300),
+  expiresAt: z.string().datetime().nullable().optional(),
+});
+
+export const testSmtpConnectionRequestSchema = z.object({
+  password: z.string().min(1).max(256),
+  encryption: z.enum(['starttls', 'tls']).default('starttls'),
+  port: z.number().int().min(1).max(65535).optional(),
+  fromEmail: emailAddressSchema.optional(),
+  testRecipientEmail: emailAddressSchema.optional(),
+  sendTestEmail: z.boolean().default(false),
+});
 
 export const createDomainRequestSchema = z.object({
   domainName: domainNameSchema,

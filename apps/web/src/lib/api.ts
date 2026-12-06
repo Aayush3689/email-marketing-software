@@ -1,11 +1,17 @@
 import type {
+  ActivityDisplayStatus,
+  ApiKeyScope,
+  ApiKeySummary,
   AudienceEstimate,
   AudienceSelectionSpec,
   AutomationItem,
   AutomationRunItem,
   BroadcastAnalyticsSummary,
   ContactImportJobItem,
+  CredentialEnvironment,
+  CredentialUsageSummary,
   CustomFieldDef,
+  DeveloperOverviewResponse,
   DnsBindingSummary,
   DnsChangeOperationRecord,
   DnsChangePlan,
@@ -26,17 +32,23 @@ import type {
   DomainIndependentStatus,
   DomainNotification,
   DnsRecordDescriptor,
+  EmailActivityDetail,
+  EmailActivityRow,
   EmailEventType,
   EmailSequenceItem,
   EmailTemplateBlock,
   GrowthFormItem,
   LandingPageItem,
+  MessageSourceType,
   Route53DelegationTemplate,
   SegmentConditionGroup,
   SegmentConditionRule,
   SegmentItem,
   SenderIdentityItem,
   SequenceEnrollmentItem,
+  SmtpConnectionConfigInfo,
+  SmtpCredentialSummary,
+  SmtpTestConnectionResult,
   SubscriberRecord,
   SubscriberStatus,
   SuppressionReason,
@@ -279,27 +291,9 @@ export interface DomainUpdatePatch {
   bimiVmcUrl?: string | null;
 }
 
-export interface ApiKeyItem {
-  id: string;
-  name: string;
-  keyPrefix: string;
-  scopes: string[];
-  rateLimitRpm: number;
-  lastUsedAt: string | null;
-  revokedAt: string | null;
-  createdAt: string;
-}
+export type ApiKeyItem = ApiKeySummary;
 
-export interface SmtpCredentialItem {
-  id: string;
-  domainId: string | null;
-  username: string;
-  allowedSenderPatterns: string[];
-  maxRatePerMin: number;
-  lastUsedAt: string | null;
-  revokedAt: string | null;
-  createdAt: string;
-}
+export type SmtpCredentialItem = SmtpCredentialSummary;
 
 export interface TemplateItem {
   id: string;
@@ -732,27 +726,162 @@ export const api = {
       method: 'POST',
     }),
 
-  listApiKeys: () => apiFetch<{ apiKeys: ApiKeyItem[] }>('/v1/api-keys'),
-  createApiKey: (body: { name: string; scopes: string[]; rateLimitRpm: number }) =>
-    apiFetch<{ apiKey: ApiKeyItem; secret: string }>('/v1/api-keys', {
+  listApiKeys: () => apiFetch<{ apiKeys: ApiKeySummary[] }>('/v1/api-keys'),
+  createApiKey: (body: {
+    name: string;
+    environment?: CredentialEnvironment | undefined;
+    scopes: ApiKeyScope[];
+    allowedDomains?: string[] | undefined;
+    ipAllowlist?: string[] | undefined;
+    rateLimitRpm: number;
+    expiresAt?: string | null | undefined;
+  }) =>
+    apiFetch<{ apiKey: ApiKeySummary; secret: string }>('/v1/api-keys', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   rotateApiKey: (id: string) =>
-    apiFetch<{ apiKey: ApiKeyItem; secret: string }>(`/v1/api-keys/${id}/rotate`, { method: 'POST' }),
-  revokeApiKey: (id: string) => apiFetch<void>(`/v1/api-keys/${id}`, { method: 'DELETE' }),
+    apiFetch<{ apiKey: ApiKeySummary; secret: string }>(`/v1/api-keys/${id}/rotate`, { method: 'POST' }),
+  revokeApiKey: (id: string, permanent = false) =>
+    permanent
+      ? apiFetch<void>(`/v1/api-keys/${id}?permanent=true`, { method: 'DELETE' })
+      : apiFetch<{ apiKey: ApiKeySummary | null }>(`/v1/api-keys/${id}/revoke`, { method: 'POST' }),
 
-  listSmtpCredentials: () => apiFetch<{ credentials: SmtpCredentialItem[] }>('/v1/smtp-credentials'),
-  createSmtpCredential: (body: { domainId: string | null; allowedSenderPatterns: string[]; maxRatePerMin: number }) =>
-    apiFetch<{ credential: SmtpCredentialItem; secretPassword: string }>('/v1/smtp-credentials', {
+  listSmtpCredentials: () =>
+    apiFetch<{ credentials: SmtpCredentialSummary[]; connectionInfo?: SmtpConnectionConfigInfo }>(
+      '/v1/smtp-credentials'
+    ),
+  createSmtpCredential: (body: {
+    name?: string | undefined;
+    environment?: CredentialEnvironment | undefined;
+    domainId: string | null;
+    allowedSenderPatterns: string[];
+    maxRatePerMin: number;
+    expiresAt?: string | null | undefined;
+  }) =>
+    apiFetch<{
+      credential: SmtpCredentialSummary;
+      secretPassword: string;
+      connectionInfo?: SmtpConnectionConfigInfo;
+    }>('/v1/smtp-credentials', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   rotateSmtpCredential: (id: string) =>
-    apiFetch<{ credential: SmtpCredentialItem; secretPassword: string }>(`/v1/smtp-credentials/${id}/rotate`, {
+    apiFetch<{ credential: SmtpCredentialSummary; secretPassword: string }>(
+      `/v1/smtp-credentials/${id}/rotate`,
+      { method: 'POST' }
+    ),
+  revokeSmtpCredential: (id: string, permanent = false) =>
+    permanent
+      ? apiFetch<void>(`/v1/smtp-credentials/${id}?permanent=true`, { method: 'DELETE' })
+      : apiFetch<{ credential: SmtpCredentialSummary | null }>(`/v1/smtp-credentials/${id}/revoke`, {
+          method: 'POST',
+        }),
+  testSmtpConnection: (
+    id: string,
+    body: {
+      encryption: 'starttls' | 'tls';
+      password: string;
+      fromEmail?: string | undefined;
+      testRecipientEmail?: string | undefined;
+      sendTestEmail?: boolean | undefined;
+    }
+  ) =>
+    apiFetch<{ result: SmtpTestConnectionResult }>(`/v1/smtp-credentials/${id}/test-connection`, {
       method: 'POST',
+      body: JSON.stringify(body),
     }),
-  revokeSmtpCredential: (id: string) => apiFetch<void>(`/v1/smtp-credentials/${id}`, { method: 'DELETE' }),
+
+  getDeveloperOverview: () => apiFetch<{ overview: DeveloperOverviewResponse }>('/v1/developer/overview'),
+  listDeveloperActivity: (params?: {
+    search?: string | undefined;
+    status?: ActivityDisplayStatus | undefined;
+    domainId?: string | undefined;
+    apiKeyId?: string | undefined;
+    smtpCredentialId?: string | undefined;
+    environment?: CredentialEnvironment | undefined;
+    sourceType?: MessageSourceType | undefined;
+    from?: string | undefined;
+    to?: string | undefined;
+    page?: number | undefined;
+    pageSize?: number | undefined;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.domainId) qs.set('domainId', params.domainId);
+    if (params?.apiKeyId) qs.set('apiKeyId', params.apiKeyId);
+    if (params?.smtpCredentialId) qs.set('smtpCredentialId', params.smtpCredentialId);
+    if (params?.environment) qs.set('environment', params.environment);
+    if (params?.sourceType) qs.set('sourceType', params.sourceType);
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{
+      items: EmailActivityRow[];
+      total: number;
+      page: number;
+      pageSize: number;
+      totalPages: number;
+    }>(`/v1/developer/activity${suffix}`);
+  },
+  getDeveloperActivityDetail: (messageId: string) =>
+    apiFetch<{ detail: EmailActivityDetail }>(`/v1/developer/activity/${messageId}`),
+  getDeveloperUsage: (params?: {
+    range?: '1h' | '24h' | '7d' | '30d' | 'custom' | undefined;
+    from?: string | undefined;
+    to?: string | undefined;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.range) qs.set('range', params.range);
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ usage: CredentialUsageSummary }>(`/v1/developer/usage${suffix}`);
+  },
+  sendTransactionalWithApiKey: async (
+    apiKeySecret: string,
+    body: {
+      from: string;
+      to: string[];
+      subject: string;
+      html?: string | undefined;
+      text?: string | undefined;
+      domainId?: string | undefined;
+      senderIdentityId?: string | undefined;
+      idempotencyKey?: string | undefined;
+    }
+  ): Promise<{ id: string; status: string; recipientCount: number; deduplicated: boolean; traceId: string }> => {
+    const res = await fetch('/v1/emails', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKeySecret.trim()}`,
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const payload = (await res.json().catch(() => null)) as {
+        error?: { code?: string; message?: string; [k: string]: unknown };
+      } | null;
+      throw new ApiError(
+        res.status,
+        payload?.error?.code ?? 'HTTP_ERROR',
+        payload?.error?.message ?? `Request failed (${res.status})`,
+        payload?.error
+      );
+    }
+    return (await res.json()) as {
+      id: string;
+      status: string;
+      recipientCount: number;
+      deduplicated: boolean;
+      traceId: string;
+    };
+  },
 
   listTemplates: (includeArchived = false) =>
     apiFetch<{ templates: TemplateItem[] }>(`/v1/templates${includeArchived ? '?includeArchived=true' : ''}`),
@@ -1075,6 +1204,19 @@ export const api = {
   rotateWebhook: (id: string) =>
     apiFetch<{ webhook: WebhookEndpointItem; signingSecret: string }>(`/v1/webhooks/${id}/rotate`, {
       method: 'POST',
+    }),
+  testWebhook: (id: string, eventType?: EmailEventType) =>
+    apiFetch<{
+      deliveryId: string;
+      webhookId: string;
+      eventType: EmailEventType;
+      delivered: boolean;
+      httpStatus: number | null;
+      signatureHeader: string;
+      errorMessage: string | null;
+    }>(`/v1/webhooks/${id}/test`, {
+      method: 'POST',
+      body: JSON.stringify(eventType ? { eventType } : {}),
     }),
   listWebhookDeliveries: () => apiFetch<{ deliveries: WebhookDeliveryItem[] }>('/v1/webhooks/deliveries'),
 

@@ -434,6 +434,7 @@ fn build_seeded_credential_store(config: &EngineConfig) -> Result<Arc<InMemoryCr
             password_hash: hash,
             allowed_sender_patterns: vec![sender_pattern],
             is_revoked: false,
+            ..CredentialRecord::default()
         });
         info!(smtp_username = %user, "Seeded SMTP submission credential from environment");
     }
@@ -477,18 +478,24 @@ async fn spawn_ingress_listeners(
     let auth_verifier = InboundAuthVerifier::from_system_conf(config.server_domain.clone())
         .ok()
         .map(Arc::new);
-    let mx_sink = Arc::new(PipelineMessageSink::new(
-        ListenerRole::ServerToServerMx,
-        Arc::clone(raw_storage),
-        pub_channel.cloned(),
-        auth_verifier,
-    ));
-    let sub_sink = Arc::new(PipelineMessageSink::new(
-        ListenerRole::AuthenticatedSubmission,
-        Arc::clone(raw_storage),
-        pub_channel.cloned(),
-        None,
-    ));
+    let mx_sink = Arc::new(
+        PipelineMessageSink::new(
+            ListenerRole::ServerToServerMx,
+            Arc::clone(raw_storage),
+            pub_channel.cloned(),
+            auth_verifier,
+        )
+        .with_pg_pool(pg_pool.cloned()),
+    );
+    let sub_sink = Arc::new(
+        PipelineMessageSink::new(
+            ListenerRole::AuthenticatedSubmission,
+            Arc::clone(raw_storage),
+            pub_channel.cloned(),
+            None,
+        )
+        .with_pg_pool(pg_pool.cloned()),
+    );
 
     let mx_addr = SocketAddr::from(([0, 0, 0, 0], config.smtp_port_25));
     let mx_listener = TcpListener::bind(mx_addr)

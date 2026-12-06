@@ -8,6 +8,7 @@ import { type ApiKeyAuthenticator, requireAuthOrApiKey } from '../auth/security.
 import { AppError } from '../middleware/error-handler.js';
 import { uuidv7 } from '../utils/uuidv7.js';
 import type { DomainStore } from './domains.js';
+import { assertAuthorizedSenderIdentity, type SenderIdentityStore } from './sender-identities.js';
 
 export interface EmailSubmissionStore {
   submitTransactionalEmail(params: {
@@ -24,6 +25,7 @@ export interface EmailSubmissionStore {
     sourceType?: 'api' | 'campaign';
     campaignId?: string;
     recipientId?: string;
+    apiKeyId?: string;
     routingKey?: 'mail.outbound.transactional' | 'mail.outbound.bulk';
   }): Promise<{ messageId: string; recipientId?: string; recipientCount: number; deduplicated: boolean }>;
 }
@@ -166,6 +168,7 @@ export class PgEmailSubmissionStore implements EmailSubmissionStore {
     sourceType?: 'api' | 'campaign';
     campaignId?: string;
     recipientId?: string;
+    apiKeyId?: string;
     routingKey?: 'mail.outbound.transactional' | 'mail.outbound.bulk';
   }): Promise<{ messageId: string; recipientId?: string; recipientCount: number; deduplicated: boolean }> {
     const client = await this.queryable.connect();
@@ -238,8 +241,8 @@ export class PgEmailSubmissionStore implements EmailSubmissionStore {
       await client.query(
         `INSERT INTO messages (
            id, organization_id, domain_id, campaign_id, source_type, direction, idempotency_key,
-           envelope_from, header_from, subject, message_id_header, body_storage_key, size_bytes, state
-         ) VALUES ($1, $2, $3, $4, $5, 'outbound', $6, $7::citext, $8::text, $9, $10, $11, $12, 'queued')`,
+           api_key_id, envelope_from, header_from, subject, message_id_header, body_storage_key, size_bytes, state
+         ) VALUES ($1, $2, $3, $4, $5, 'outbound', $6, $7, $8::citext, $9::text, $10, $11, $12, $13, 'queued')`,
         [
           messageId,
           params.organizationId,
@@ -247,6 +250,7 @@ export class PgEmailSubmissionStore implements EmailSubmissionStore {
           params.campaignId ?? null,
           effectiveSource,
           params.idempotencyKey ?? null,
+          params.apiKeyId ?? null,
           effectiveEnvelopeFrom,
           params.from,
           params.subject,
@@ -268,6 +272,26 @@ export class PgEmailSubmissionStore implements EmailSubmissionStore {
              id, message_id, organization_id, recipient_email, recipient_domain, recipient_type, state
            ) VALUES ($1, $2, $3, $4, $5, 'to', 'queued')`,
           [recipientId, messageId, params.organizationId, recipientEmail, domain]
+        );
+
+        await client.query(
+          `INSERT INTO email_events (id, organization_id, domain_id, campaign_id, message_id, message_recipient_id, event_type, metadata)
+           VALUES ($1, $2, $3, $4, $5, $6, 'accepted', $7::jsonb)`,
+          [
+            uuidv7(),
+            params.organizationId,
+            params.domainId,
+            params.campaignId ?? null,
+            messageId,
+            recipientId,
+            JSON.stringify({
+              recipientEmail: recipientEmail.toLowerCase(),
+              domain: senderDomain,
+              sourceType: effectiveSource,
+              ...(params.apiKeyId ? { apiKeyId: params.apiKeyId } : {}),
+              detail: `Accepted by FastConnect ${effectiveSource.toUpperCase()} pipeline`,
+            }),
+          ]
         );
 
         const job: OutboundDispatchJob = {
@@ -327,21 +351,41 @@ function stripHeaderControls(value: string): string {
   return value.replace(/[\r\n\0]+/g, ' ').trim();
 }
 
+export interface EmailMimeAttachment {
+  filename: string;
+  contentType: string;
+  contentBase64: string;
+  contentId?: string | undefined;
+}
+
+function wrapBase64(b64Raw: string): string {
+  const clean = b64Raw.replace(/\s+/g, '');
+  const lines: string[] = [];
+  for (let i = 0; i < clean.length; i += 76) {
+    lines.push(clean.slice(i, i + 76));
+  }
+  return lines.join('\r\n');
+}
+
 export function buildBasicRfc5322Mime(input: {
   from: string;
   to: string[];
+  cc?: string[];
   replyTo?: string;
   subject: string;
   text?: string;
   html?: string;
   headers?: Record<string, string>;
+  attachments?: EmailMimeAttachment[];
   messageIdHeader?: string;
 }): Buffer {
-  const boundary = `----=_Part_${createHash('sha256').update(uuidv7()).digest('hex').slice(0, 16)}`;
+  const altBoundary = `----=_Alt_${createHash('sha256').update(uuidv7()).digest('hex').slice(0, 16)}`;
+  const mixedBoundary = `----=_Mix_${createHash('sha256').update(uuidv7()).digest('hex').slice(0, 16)}`;
   const senderDomain = input.from.split('@')[1]?.toLowerCase() ?? 'mail.platform.local';
   const lines = [
     `From: ${stripHeaderControls(input.from)}`,
     `To: ${input.to.map(stripHeaderControls).join(', ')}`,
+    ...(input.cc && input.cc.length > 0 ? [`Cc: ${input.cc.map(stripHeaderControls).join(', ')}`] : []),
     ...(input.replyTo ? [`Reply-To: ${stripHeaderControls(input.replyTo)}`] : []),
     `Subject: ${stripHeaderControls(input.subject)}`,
     `Date: ${new Date().toUTCString()}`,
@@ -359,15 +403,40 @@ export function buildBasicRfc5322Mime(input: {
     }
   }
 
+  const bodyLines: string[] = [];
   if (input.html && input.text) {
-    lines.push(`Content-Type: multipart/alternative; boundary="${boundary}"`, '');
-    lines.push(`--${boundary}`, 'Content-Type: text/plain; charset=utf-8', '', input.text, '');
-    lines.push(`--${boundary}`, 'Content-Type: text/html; charset=utf-8', '', input.html, '');
-    lines.push(`--${boundary}--`, '');
+    bodyLines.push(`Content-Type: multipart/alternative; boundary="${altBoundary}"`, '');
+    bodyLines.push(`--${altBoundary}`, 'Content-Type: text/plain; charset=utf-8', '', input.text, '');
+    bodyLines.push(`--${altBoundary}`, 'Content-Type: text/html; charset=utf-8', '', input.html, '');
+    bodyLines.push(`--${altBoundary}--`, '');
   } else if (input.html) {
-    lines.push('Content-Type: text/html; charset=utf-8', '', input.html, '');
+    bodyLines.push('Content-Type: text/html; charset=utf-8', '', input.html, '');
   } else {
-    lines.push('Content-Type: text/plain; charset=utf-8', '', input.text ?? '', '');
+    bodyLines.push('Content-Type: text/plain; charset=utf-8', '', input.text ?? '', '');
+  }
+
+  const attachments = input.attachments ?? [];
+  if (attachments.length === 0) {
+    lines.push(...bodyLines);
+  } else {
+    lines.push(`Content-Type: multipart/mixed; boundary="${mixedBoundary}"`, '');
+    lines.push(`--${mixedBoundary}`, ...bodyLines);
+    for (const att of attachments) {
+      const safeName = stripHeaderControls(att.filename).replace(/"/g, '_');
+      const safeType = stripHeaderControls(att.contentType);
+      lines.push(
+        `--${mixedBoundary}`,
+        `Content-Type: ${safeType}; name="${safeName}"`,
+        'Content-Transfer-Encoding: base64',
+        att.contentId
+          ? `Content-ID: <${stripHeaderControls(att.contentId)}>`
+          : `Content-Disposition: attachment; filename="${safeName}"`,
+        '',
+        wrapBase64(att.contentBase64),
+        ''
+      );
+    }
+    lines.push(`--${mixedBoundary}--`, '');
   }
 
   return Buffer.from(lines.join('\r\n'), 'utf8');
@@ -379,8 +448,21 @@ export function createEmailsRouter(deps: {
   jwtSecret?: string;
   apiKeys?: ApiKeyAuthenticator;
   domainStore?: DomainStore;
+  senderIdentityStore?: SenderIdentityStore;
   filterSuppressedRecipients?: (orgId: string, emails: string[]) => Promise<string[]> | string[];
   enforceQuota?: (orgId: string, count: number) => Promise<void> | void;
+  onSubmitted?: (entry: {
+    messageId: string;
+    organizationId: string;
+    domainId: string;
+    domainName: string;
+    from: string;
+    recipients: string[];
+    subject: string;
+    deduplicated: boolean;
+    apiKeyId?: string | undefined;
+    environment?: 'production' | 'test' | undefined;
+  }) => Promise<void> | void;
 }): Router {
   const router = Router();
   const auth = requireAuthOrApiKey({
@@ -400,11 +482,61 @@ export function createEmailsRouter(deps: {
     const fromDomain = parsed.from.split('@')[1]?.toLowerCase() ?? '';
     const requestedDomainId = parsed.domainId ?? req.header('x-domain-id') ?? undefined;
 
+    if (
+      req.auth?.apiKeyAllowedDomains &&
+      req.auth.apiKeyAllowedDomains.length > 0 &&
+      !req.auth.apiKeyAllowedDomains.some((d) => d.toLowerCase() === fromDomain)
+    ) {
+      throw new AppError(
+        403,
+        'DOMAIN_NOT_ALLOWED_FOR_KEY',
+        `API key is restricted to domains [${req.auth.apiKeyAllowedDomains.join(', ')}] and cannot send from ${fromDomain}`
+      );
+    }
+
+    if (parsed.attachments && parsed.attachments.length > 0) {
+      let decodedTotal = 0;
+      for (const att of parsed.attachments) {
+        const clean = att.contentBase64.replace(/\s+/g, '');
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean) || clean.length % 4 !== 0) {
+          throw new AppError(400, 'INVALID_ATTACHMENT_BASE64', `Attachment "${att.filename}" has invalid base64 content`);
+        }
+        decodedTotal += Math.floor((clean.length * 3) / 4);
+      }
+      if (decodedTotal > 10 * 1024 * 1024) {
+        throw new AppError(400, 'PAYLOAD_TOO_LARGE', 'Decoded attachment payload exceeds 10 MiB limit');
+      }
+    }
+
     let resolvedDomainId = requestedDomainId ?? '';
+    let resolvedDomainName = fromDomain;
     let envelopeFromAddress = parsed.from;
+    let effectiveReplyTo = parsed.replyTo;
+
+    if (parsed.senderIdentityId && deps.senderIdentityStore && deps.domainStore) {
+      const verified = await assertAuthorizedSenderIdentity({
+        orgId,
+        senderIdentityId: parsed.senderIdentityId,
+        senderIdentityStore: deps.senderIdentityStore,
+        domainStore: deps.domainStore,
+      });
+      if (verified.identity.fromEmail.toLowerCase() !== parsed.from.trim().toLowerCase()) {
+        throw new AppError(
+          403,
+          'SENDER_IDENTITY_MISMATCH',
+          `From address (${parsed.from}) does not match selected sender identity (${verified.identity.fromEmail})`
+        );
+      }
+      resolvedDomainId = verified.domain.id;
+      resolvedDomainName = verified.domain.domainName;
+      if (!effectiveReplyTo && verified.identity.replyToEmail) {
+        effectiveReplyTo = verified.identity.replyToEmail;
+      }
+    }
+
     if (deps.domainStore) {
-      const domain = requestedDomainId
-        ? await deps.domainStore.getDomain(orgId, requestedDomainId)
+      const domain = resolvedDomainId
+        ? await deps.domainStore.getDomain(orgId, resolvedDomainId)
         : (await deps.domainStore.listDomains(orgId)).find((d) => d.domainName === fromDomain) ?? null;
 
       if (!domain) {
@@ -420,6 +552,7 @@ export function createEmailsRouter(deps: {
         throw new AppError(403, 'SENDER_DOMAIN_MISMATCH', 'From address domain must match the verified domain');
       }
       resolvedDomainId = domain.id;
+      resolvedDomainName = domain.domainName;
       if (domain.customReturnPathDomain) {
         envelopeFromAddress = `bounces+${domain.id}@${domain.customReturnPathDomain}`;
       }
@@ -443,11 +576,13 @@ export function createEmailsRouter(deps: {
     const mime = buildBasicRfc5322Mime({
       from: parsed.from,
       to: parsed.to,
-      ...(parsed.replyTo !== undefined ? { replyTo: parsed.replyTo } : {}),
+      ...(parsed.cc && parsed.cc.length > 0 ? { cc: parsed.cc } : {}),
+      ...(effectiveReplyTo !== undefined ? { replyTo: effectiveReplyTo } : {}),
       subject: parsed.subject,
       ...(parsed.text !== undefined ? { text: parsed.text } : {}),
       ...(parsed.html !== undefined ? { html: parsed.html } : {}),
       ...(parsed.headers !== undefined ? { headers: parsed.headers } : {}),
+      ...(parsed.attachments !== undefined ? { attachments: parsed.attachments } : {}),
     });
 
     const { storageKey, sizeBytes } = await deps.spool.writeMime(orgId, mime);
@@ -467,7 +602,36 @@ export function createEmailsRouter(deps: {
         subject: parsed.subject,
         bodyStorageKey: storageKey,
         sizeBytes,
+        ...(req.auth?.apiKeyId ? { apiKeyId: req.auth.apiKeyId } : {}),
       });
+
+      if (req.auth?.apiKeyId && deps.apiKeys?.recordUsage && !result.deduplicated) {
+        void Promise.resolve(
+          deps.apiKeys.recordUsage({
+            organizationId: orgId,
+            credentialType: 'api_key',
+            credentialId: req.auth.apiKeyId,
+            emailsSubmitted: result.recipientCount,
+          })
+        ).catch(() => undefined);
+      }
+
+      if (deps.onSubmitted) {
+        await Promise.resolve(
+          deps.onSubmitted({
+            messageId: result.messageId,
+            organizationId: orgId,
+            domainId: resolvedDomainId,
+            domainName: resolvedDomainName,
+            from: parsed.from,
+            recipients,
+            subject: parsed.subject,
+            deduplicated: result.deduplicated,
+            apiKeyId: req.auth?.apiKeyId,
+            environment: req.auth?.apiKeyEnvironment,
+          })
+        ).catch(() => undefined);
+      }
 
       res.setHeader('x-trace-id', traceId);
       res.status(202).json({
