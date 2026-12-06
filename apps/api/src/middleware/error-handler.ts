@@ -14,6 +14,25 @@ export class AppError extends Error {
   }
 }
 
+function formatFriendlyValidationMessage(err: ZodError): string {
+  const issues = err.issues;
+  if (!issues || issues.length === 0) {
+    return 'Please review your input and try again.';
+  }
+  const messages = issues.slice(0, 3).map((issue) => {
+    const rawField = issue.path.length > 0 ? String(issue.path[issue.path.length - 1]) : '';
+    const fieldLabel = rawField
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/_/g, ' ')
+      .replace(/^./, (c) => c.toUpperCase());
+    if (fieldLabel && !issue.message.toLowerCase().includes(fieldLabel.toLowerCase())) {
+      return `${fieldLabel}: ${issue.message}`;
+    }
+    return issue.message;
+  });
+  return messages.join(' ');
+}
+
 export function createErrorHandler(logger: StructuredLogger) {
   return (err: unknown, req: Request, res: Response, _next: NextFunction): void => {
     const requestId = req.header('x-request-id') ?? res.getHeader('x-request-id');
@@ -29,7 +48,7 @@ export function createErrorHandler(logger: StructuredLogger) {
       res.status(400).json({
         error: {
           code: 'VALIDATION_ERROR',
-          message: 'Request validation failed',
+          message: formatFriendlyValidationMessage(err),
           details: err.flatten(),
           requestId,
         },

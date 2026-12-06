@@ -530,4 +530,40 @@ describe('@mail/api', () => {
     const getUnsubHtml = await getUnsubRes.text();
     assert.ok(getUnsubHtml.includes('<form method="POST"'));
   });
+
+  it('returns user-friendly field validation messages on auth endpoints instead of generic Request validation failed', async () => {
+    const shortPwRes = await fetch(`${baseUrl}/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'user@example.com',
+        password: 'short',
+        fullName: 'Test User',
+        organizationName: 'Test Org',
+      }),
+    });
+    assert.equal(shortPwRes.status, 400);
+    const shortPwJson = (await shortPwRes.json()) as {
+      error: { code: string; message: string };
+    };
+    assert.equal(shortPwJson.error.code, 'VALIDATION_ERROR');
+    assert.notEqual(shortPwJson.error.message, 'Request validation failed');
+    assert.match(shortPwJson.error.message, /Password.*10 characters/i);
+
+    const emptyLoginPwRes = await fetch(`${baseUrl}/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'not-an-email',
+        password: '',
+      }),
+    });
+    assert.equal(emptyLoginPwRes.status, 400);
+    const emptyLoginJson = (await emptyLoginPwRes.json()) as {
+      error: { code: string; message: string };
+    };
+    assert.equal(emptyLoginJson.error.code, 'VALIDATION_ERROR');
+    assert.notEqual(emptyLoginJson.error.message, 'Request validation failed');
+    assert.match(emptyLoginJson.error.message, /email/i);
+  });
 });

@@ -208,6 +208,15 @@ function sanitizeTxtChunks(chunks: string[][]): string[] {
   return out;
 }
 
+const RESERVED_NON_PUBLIC_TLDS = new Set(['test', 'example', 'invalid', 'local', 'localhost', 'internal']);
+
+function isReservedNonPublicHost(fqdn: string): boolean {
+  const norm = normalizeDnsHost(fqdn);
+  const lastDot = norm.lastIndexOf('.');
+  const tld = lastDot >= 0 ? norm.slice(lastDot + 1) : norm;
+  return RESERVED_NON_PUBLIC_TLDS.has(tld);
+}
+
 interface DnsCacheEntry<T> {
   result: DnsQueryResult<T>;
   expiresAt: number;
@@ -331,26 +340,154 @@ export function createNodeDnsAdapter(
     );
   };
 
-  return {
-    resolveTxt: (fqdn, opts) => runTxt(sys, 'sys', fqdn, opts),
-    resolveTxtAt: (resolverIp, fqdn, opts) =>
-      runTxt(getCustomResolver(resolverIp), resolverIp, fqdn, opts),
-    resolveMx: (fqdn, opts) => {
-      const norm = normalizeDnsHost(fqdn);
-      return executeWithRetry<MxRecordValue>(
-        `MX:sys:${norm}`,
-        `MX ${norm}`,
-        opts?.bypassCache,
-        async () => {
-          const res = await sys.resolveMx(norm);
-          return {
-            records: res
-              .slice(0, 30)
-              .map((r) => ({ priority: r.priority, exchange: normalizeDnsHost(r.exchange) }))
-              .sort((a, b) => a.priority - b.priority),
+  async function queryDohTxt(fqdn: string): Promise<string[]> {
+    const norm = normalizeDnsHost(fqdn);
+    const urls = [
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(norm)}&type=TXT`,
+      `https://dns.google/resolve?name=${encodeURIComponent(norm)}&type=TXT`,
+    ];
+    for (const url of urls) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), Math.min(timeoutMs, 3000));
+        try {
+          const res = await fetch(url, {
+            headers: { Accept: 'application/dns-json' },
+            signal: ctrl.signal,
+          });
+          if (!res.ok) continue;
+          const json = (await res.json()) as {
+            Status?: number;
+            Answer?: Array<{ type?: number; data?: string }>;
           };
+          const txtAnswers = (json.Answer ?? [])
+            .filter((a) => a.type === 16 && typeof a.data === 'string')
+            .map((a) => {
+              const raw = a.data!.trim();
+              // DoH JSON wraps segments as `"seg1" "seg2"` or `"val"` — parse quoted chunks when present
+              const segments = [...raw.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) =>
+                m[1]!.replace(/\\"/g, '"')
+              );
+              return segments.length > 0 ? segments : [raw];
+            });
+          const cleaned = sanitizeTxtChunks(txtAnswers);
+          if (cleaned.length > 0) return cleaned;
+        } finally {
+          clearTimeout(timer);
         }
-      );
+      } catch {
+        // Try next DoH endpoint
+      }
+    }
+    return [];
+  }
+
+  async function queryDohMx(fqdn: string): Promise<MxRecordValue[]> {
+    const norm = normalizeDnsHost(fqdn);
+    const urls = [
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(norm)}&type=MX`,
+      `https://dns.google/resolve?name=${encodeURIComponent(norm)}&type=MX`,
+    ];
+    for (const url of urls) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), Math.min(timeoutMs, 3000));
+        try {
+          const res = await fetch(url, {
+            headers: { Accept: 'application/dns-json' },
+            signal: ctrl.signal,
+          });
+          if (!res.ok) continue;
+          const json = (await res.json()) as {
+            Answer?: Array<{ type?: number; data?: string }>;
+          };
+          const mxList: MxRecordValue[] = [];
+          for (const a of json.Answer ?? []) {
+            if (a.type !== 15 || typeof a.data !== 'string') continue;
+            const match = /^(\d+)\s+(.+)$/.exec(a.data.trim());
+            if (match) {
+              mxList.push({
+                priority: Number(match[1]),
+                exchange: normalizeDnsHost(match[2]!),
+              });
+            }
+          }
+          if (mxList.length > 0) {
+            return mxList.sort((a, b) => a.priority - b.priority);
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        // Try next DoH endpoint
+      }
+    }
+    return [];
+  }
+
+  return {
+    resolveTxt: async (fqdn, opts) => {
+      const primary = await runTxt(sys, 'sys', fqdn, opts);
+      if (primary.records.length > 0 || isReservedNonPublicHost(fqdn)) return primary;
+
+      // Docker/AWS VPC resolvers often negatively cache NXDOMAIN/NODATA up to SOA TTL.
+      // Automatically confirm against public resolvers (1.1.1.1, 8.8.8.8) and DoH over HTTPS.
+      for (const pubIp of ['1.1.1.1', '8.8.8.8']) {
+        const pubRes = await runTxt(getCustomResolver(pubIp), pubIp, fqdn, opts).catch(() => null);
+        if (pubRes && pubRes.records.length > 0) {
+          return pubRes;
+        }
+      }
+      const dohRecords = await queryDohTxt(fqdn);
+      if (dohRecords.length > 0) {
+        return {
+          records: dohRecords,
+          error: null,
+          errorCode: 'OK',
+          ttl: null,
+          cached: false,
+        };
+      }
+      return primary;
+    },
+    resolveTxtAt: async (resolverIp, fqdn, opts) => {
+      const direct = await runTxt(getCustomResolver(resolverIp), resolverIp, fqdn, opts);
+      if (direct.records.length > 0 || isReservedNonPublicHost(fqdn)) return direct;
+      const dohRecords = await queryDohTxt(fqdn);
+      if (dohRecords.length > 0) {
+        return { records: dohRecords, error: null, errorCode: 'OK', ttl: null, cached: false };
+      }
+      return direct;
+    },
+    resolveMx: async (fqdn, opts) => {
+      const norm = normalizeDnsHost(fqdn);
+      const runMx = (resolver: Resolver, label: string) =>
+        executeWithRetry<MxRecordValue>(
+          `MX:${label}:${norm}`,
+          `MX ${norm}`,
+          opts?.bypassCache,
+          async () => {
+            const res = await resolver.resolveMx(norm);
+            return {
+              records: res
+                .slice(0, 30)
+                .map((r) => ({ priority: r.priority, exchange: normalizeDnsHost(r.exchange) }))
+                .sort((a, b) => a.priority - b.priority),
+            };
+          }
+        );
+
+      const primary = await runMx(sys, 'sys');
+      if (primary.records.length > 0 || isReservedNonPublicHost(norm)) return primary;
+      for (const pubIp of ['1.1.1.1', '8.8.8.8']) {
+        const pubRes = await runMx(getCustomResolver(pubIp), pubIp).catch(() => null);
+        if (pubRes && pubRes.records.length > 0) return pubRes;
+      }
+      const dohMx = await queryDohMx(norm);
+      if (dohMx.length > 0) {
+        return { records: dohMx, error: null, errorCode: 'OK', ttl: null, cached: false };
+      }
+      return primary;
     },
     resolve4: (fqdn, opts) => {
       const norm = normalizeDnsHost(fqdn);
@@ -1215,6 +1352,13 @@ export async function runFullDomainDiagnostics(
 
   // Confirm ownership if exact token matched via system resolver OR trusted public resolver (when system resolver has stale negative cache)
   const ownershipMatched = sysVerifyMatched || pubVerifyMatched;
+  const doubledVerifyHost = `${verifyHost}.${domain}`;
+  const doubledTxtRes = !ownershipMatched
+    ? await adapter.resolveTxt(doubledVerifyHost, opts).catch(() => null)
+    : null;
+  const doubledHostMatched = Boolean(
+    doubledTxtRes?.records.some((r) => matchesOwnershipToken(r, input.verificationToken))
+  );
   const ownershipStatus: DnsCheckState = ownershipExpired
     ? 'fail'
     : ownershipMatched
@@ -1262,7 +1406,9 @@ export async function runFullDomainDiagnostics(
         ? 'Verification token has expired. Regenerate a new verification token and update the TXT record.'
         : ownershipMatched
           ? ''
-          : `Add this TXT record at ${verifyHost} with value "${input.verificationToken}" and click Verify Ownership.`,
+          : doubledHostMatched
+            ? `Your TXT record was published at doubled host "${doubledVerifyHost}" instead of "${verifyHost}". Your DNS provider appends ".${domain}" automatically — set the Host/Name field to "_mailplat-verify" only.`
+            : `Add this TXT record at ${verifyHost} with value "${input.verificationToken}" and click Verify Ownership.`,
       checkedAt,
     },
   ];

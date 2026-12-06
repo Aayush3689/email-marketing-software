@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { adminApi, clearAdminToken, getAdminToken } from './lib/api.js';
 import { AdminAuthScreen } from './views/AdminAuthScreen.js';
@@ -42,10 +42,15 @@ const NAV_ITEMS = [
 ] as const;
 
 function AdminShell() {
+  const location = useLocation();
   const [dark, setDark] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [authedVersion, setAuthedVersion] = useState(0);
   const token = getAdminToken();
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -103,7 +108,7 @@ function AdminShell() {
       <aside
         className={`${
           mobileNavOpen ? 'flex' : 'hidden'
-        } w-full md:w-64 shrink-0 flex-col justify-between border-b md:border-b-0 md:border-r border-[var(--color-border)] bg-[var(--color-surface)] p-4 md:flex`}
+        } relative z-20 w-full md:w-64 shrink-0 flex-col justify-between border-b md:border-b-0 md:border-r border-[var(--color-border)] bg-[var(--color-surface)] p-4 md:flex`}
       >
         <div className="space-y-6">
           <div className="flex items-center gap-2.5 px-1">
@@ -124,6 +129,7 @@ function AdminShell() {
                   key={item.to}
                   to={item.to}
                   end={item.end}
+                  onClick={() => setMobileNavOpen(false)}
                   className={({ isActive }) =>
                     `flex items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
                       isActive

@@ -795,5 +795,34 @@ describe('Enterprise Domains & DNS Authentication Center', () => {
       inCreated.dnsRecords.some((r) => r.id === 'spf' || r.id === 'dkim'),
       false,
     );
+
+    // 4. Doubled-host mistake detection (e.g. Spaceship / registrar short host entered as FQDN)
+    const doubleRes = await fetch(`${baseUrl}/v1/domains`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${orgAToken}` },
+      body: JSON.stringify({ domainName: 'spaceship-user.example', sendingEnabled: true, hostingEnabled: false }),
+    });
+    assert.equal(doubleRes.status, 201);
+    const doubleCreated = (await doubleRes.json()) as {
+      domain: { id: string; verificationToken: string };
+    };
+    zone.txt.set('_mailplat-verify.spaceship-user.example.spaceship-user.example', [
+      doubleCreated.domain.verificationToken,
+    ]);
+    const doubleVer = await fetch(`${baseUrl}/v1/domains/${doubleCreated.domain.id}/verify?bypassCache=true`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${orgAToken}` },
+    });
+    assert.equal(doubleVer.status, 200);
+    const doubleJson = (await doubleVer.json()) as {
+      verified: boolean;
+      diagnostics: {
+        records: Array<{ id: string; status: string; message?: string; remediation?: string | null }>;
+      };
+    };
+    assert.equal(doubleJson.verified, false);
+    const ownDiag = doubleJson.diagnostics.records.find((r) => r.id === 'ownership');
+    assert.equal(ownDiag?.status, 'fail');
+    assert.match(ownDiag?.remediation ?? ownDiag?.message ?? '', /short host prefix|_mailplat-verify\.spaceship-user\.example\.spaceship-user\.example/i);
   });
 });

@@ -70,7 +70,7 @@ while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
   export "$key=$val"
 done < "$ENV_FILE"
 
-for req_var in POSTGRES_USER POSTGRES_DB JWT_SECRET; do
+for req_var in POSTGRES_USER POSTGRES_DB JWT_ACCESS_SECRET JWT_REFRESH_SECRET; do
   if [[ -z "${!req_var:-}" ]]; then
     echo "ERROR: Required environment variable ${req_var} is missing or empty in ${ENV_FILE}." >&2
     exit 1

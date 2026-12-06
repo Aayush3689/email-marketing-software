@@ -22,7 +22,7 @@ import {
   truncateDnsValue,
 } from './DomainStatusBadge.js';
 
-type ProviderKey = 'short' | 'cloudflare' | 'godaddy' | 'namecheap' | 'route53' | 'full';
+type ProviderKey = 'short' | 'cloudflare' | 'spaceship' | 'godaddy' | 'namecheap' | 'route53' | 'full';
 
 const PROVIDER_GUIDANCE: Record<
   ProviderKey,
@@ -39,6 +39,12 @@ const PROVIDER_GUIDANCE: Record<
     shortHosts: true,
     hostHint: 'Enter only the prefix in Name (Cloudflare appends your domain automatically). Use "@" for root TXT/MX records.',
     extraTip: 'Set Proxy status to DNS only (grey cloud) on any tracking CNAME or mail-related records.',
+  },
+  spaceship: {
+    label: 'Spaceship',
+    shortHosts: true,
+    hostHint: 'In Spaceship Advanced DNS -> Host Records, enter ONLY the short Host prefix (e.g. "_mailplat-verify", "mp1._domainkey") or "@" for root SPF/MX — do NOT include your domain name.',
+    extraTip: 'Do not wrap TXT values in extra quotation marks when pasting into Spaceship.',
   },
   godaddy: {
     label: 'GoDaddy',

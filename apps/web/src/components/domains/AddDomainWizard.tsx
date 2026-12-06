@@ -26,7 +26,7 @@ import { filterWizardDnsRecords } from './domainUiHelpers.js';
 
 type WizardStep = 1 | 2 | 3 | 4 | 5;
 type UsageMode = 'outbound_only' | 'inbound_only' | 'both';
-type ProviderId = 'cloudflare' | 'godaddy' | 'namecheap' | 'route53' | 'hostinger' | 'generic';
+type ProviderId = 'cloudflare' | 'godaddy' | 'spaceship' | 'namecheap' | 'route53' | 'hostinger' | 'generic';
 
 const PROVIDERS: Array<{ id: ProviderId; label: string; steps: string[] }> = [
   {
@@ -39,6 +39,17 @@ const PROVIDERS: Array<{ id: ProviderId; label: string; steps: string[] }> = [
       'Paste the verification token into Content and keep Proxy off (DNS only).',
       'Set TTL to Auto and click Save.',
       'Return here and click Check Ownership.',
+    ],
+  },
+  {
+    id: 'spaceship',
+    label: 'Spaceship',
+    steps: [
+      'Open Spaceship → Domain List → Manage → Advanced DNS → Host Records.',
+      'Click Add record and choose Type: TXT.',
+      'Enter ONLY the short Host prefix (e.g. _mailplat-verify or mp1._domainkey), or @ for root records — Spaceship appends your domain automatically.',
+      'Paste the Value (without extra outer quotes) and click Save.',
+      'Wait 1–3 minutes and click Check Ownership.',
     ],
   },
   {

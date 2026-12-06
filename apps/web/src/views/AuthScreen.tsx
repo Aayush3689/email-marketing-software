@@ -8,19 +8,21 @@ import { z } from 'zod';
 import { type AuthUser, api, setStoredTokens } from '../lib/api.js';
 
 const loginSchema = z.object({
-  email: z.string().email('Enter a valid email address'),
-  password: z.string().min(8, 'Password must be at least 8 characters'),
+  email: z.string().trim().email('Enter a valid email address'),
+  password: z.string().min(1, 'Enter your password'),
 });
 
-const registerSchema = loginSchema.extend({
-  fullName: z.string().min(2, 'Enter your full name'),
-  organizationName: z.string().min(2, 'Enter an organization name'),
+const registerSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address'),
+  password: z.string().min(10, 'Password must be at least 10 characters'),
+  fullName: z.string().trim().min(2, 'Enter your full name'),
+  organizationName: z.string().trim().min(2, 'Enter an organization name'),
 });
 
 type RegisterValues = z.infer<typeof registerSchema>;
 
 export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => void }) {
-  const [mode, setMode] = useState<'login' | 'register'>('register');
+  const [mode, setMode] = useState<'login' | 'register'>('login');
   const [submitting, setSubmitting] = useState(false);
 
   const form = useForm<RegisterValues>({
@@ -33,18 +35,29 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUs
     },
   });
 
+  const switchMode = (next: 'login' | 'register') => {
+    setMode(next);
+    form.clearErrors();
+  };
+
   const onSubmit = async (values: RegisterValues) => {
     setSubmitting(true);
     try {
+      const cleanEmail = values.email.trim();
       const res =
         mode === 'register'
-          ? await api.register(values)
-          : await api.login({ email: values.email, password: values.password });
+          ? await api.register({
+              email: cleanEmail,
+              password: values.password,
+              fullName: values.fullName.trim(),
+              organizationName: values.organizationName.trim(),
+            })
+          : await api.login({ email: cleanEmail, password: values.password });
       setStoredTokens(res.accessToken, res.refreshToken);
       onAuthenticated(res.user);
       toast.success(mode === 'register' ? 'Workspace created' : 'Signed in');
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Authentication failed');
+      toast.error(err instanceof Error ? err.message : 'Unable to sign in. Please check your credentials.');
     } finally {
       setSubmitting(false);
     }
@@ -73,7 +86,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUs
                 ? 'bg-[var(--color-surface)] text-[var(--color-text)] shadow-xs'
                 : 'text-[var(--color-text-muted)]'
             }`}
-            onClick={() => setMode('register')}
+            onClick={() => switchMode('register')}
           >
             Create Workspace
           </button>
@@ -84,7 +97,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUs
                 ? 'bg-[var(--color-surface)] text-[var(--color-text)] shadow-xs'
                 : 'text-[var(--color-text-muted)]'
             }`}
-            onClick={() => setMode('login')}
+            onClick={() => switchMode('login')}
           >
             Sign In
           </button>
@@ -134,7 +147,11 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUs
             <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
               Password
             </label>
-            <Input type="password" placeholder="At least 8 characters" {...form.register('password')} />
+            <Input
+              type="password"
+              placeholder={mode === 'register' ? 'At least 10 characters' : 'Enter your password'}
+              {...form.register('password')}
+            />
             {form.formState.errors.password && (
               <p className="mt-1 text-[11px] text-[var(--color-danger)]">
                 {form.formState.errors.password.message}

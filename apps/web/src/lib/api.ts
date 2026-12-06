@@ -135,13 +135,25 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, retried = false
   const contentType = res.headers.get('content-type') ?? '';
   if (!res.ok) {
     if (contentType.includes('application/json')) {
-      const payload = (await res.json()) as { error?: { code?: string; message?: string; [k: string]: unknown } };
-      throw new ApiError(
-        res.status,
-        payload.error?.code ?? 'API_ERROR',
-        payload.error?.message ?? `Request failed (${res.status})`,
-        payload.error
-      );
+      const payload = (await res.json()) as {
+        error?: {
+          code?: string;
+          message?: string;
+          details?: { fieldErrors?: Record<string, string[]>; formErrors?: string[] };
+          [k: string]: unknown;
+        };
+      };
+      let msg = payload.error?.message ?? `Request failed (${res.status})`;
+      if (msg === 'Request validation failed' && payload.error?.details) {
+        const entries = Object.entries(payload.error.details.fieldErrors ?? {})
+          .flatMap(([field, errs]) => (errs ?? []).map((e) => `${field}: ${e}`));
+        const forms = payload.error.details.formErrors ?? [];
+        const combined = [...forms, ...entries];
+        if (combined.length > 0) {
+          msg = combined.slice(0, 3).join(' ');
+        }
+      }
+      throw new ApiError(res.status, payload.error?.code ?? 'API_ERROR', msg, payload.error);
     }
     throw new ApiError(res.status, 'HTTP_ERROR', `Request failed (${res.status})`);
   }

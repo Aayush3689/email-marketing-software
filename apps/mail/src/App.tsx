@@ -290,6 +290,7 @@ export function App() {
                       setActiveFolder(f.id);
                       setActiveLabel(undefined);
                       setSelectedThreadId(null);
+                      setMobileRailOpen(false);
                     }}
                     className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 cursor-pointer ${
                       active
@@ -356,7 +357,10 @@ export function App() {
               </div>
               <button
                 type="button"
-                onClick={() => setActiveView('contacts')}
+                onClick={() => {
+                  setActiveView('contacts');
+                  setMobileRailOpen(false);
+                }}
                 className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 cursor-pointer ${
                   activeView === 'contacts'
                     ? 'bg-[var(--color-brand-soft)] text-[var(--color-brand)] font-medium'
@@ -367,7 +371,10 @@ export function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveView('settings')}
+                onClick={() => {
+                  setActiveView('settings');
+                  setMobileRailOpen(false);
+                }}
                 className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 cursor-pointer ${
                   activeView === 'settings'
                     ? 'bg-[var(--color-brand-soft)] text-[var(--color-brand)] font-medium'

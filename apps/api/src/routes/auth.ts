@@ -162,14 +162,24 @@ export class InMemoryAuthStore implements AuthStore {
 
 const registerSchema = z.object({
   email: emailAddressSchema,
-  password: z.string().min(10).max(128),
-  fullName: z.string().min(2).max(100),
-  organizationName: z.string().min(2).max(100),
+  password: z
+    .string()
+    .min(10, 'Password must be at least 10 characters long')
+    .max(128, 'Password must be 128 characters or fewer'),
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(100),
+  organizationName: z
+    .string()
+    .trim()
+    .min(2, 'Organization name must be at least 2 characters')
+    .max(100),
 });
 
 const loginSchema = z.object({
   email: emailAddressSchema,
-  password: z.string().min(1).max(128),
+  password: z
+    .string()
+    .min(1, 'Please enter your password')
+    .max(128, 'Password must be 128 characters or fewer'),
   appSurface: z.enum(['web', 'mail', 'admin']).default('web'),
 });
 

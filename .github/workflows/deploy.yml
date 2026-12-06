@@ -81,7 +81,7 @@ jobs:
           else
             git config --global --add safe.directory "${DEPLOY_PATH}"
             GIT_TERMINAL_PROMPT=0 git -c url."https://x-access-token:${GHCR_TOKEN}@github.com/".insteadOf="https://github.com/" fetch origin main
-            git checkout -B main "${TARGET_SHA}"
+            git -c core.fileMode=false checkout -B main "${TARGET_SHA}"
             chmod +x scripts/*.sh
             export RELEASE_TAG="${REL_TAG}"
             export GIT_SHA="${TARGET_SHA}"

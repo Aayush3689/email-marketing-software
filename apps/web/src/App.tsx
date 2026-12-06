@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { type AuthUser, api, clearStoredTokens, getStoredToken } from './lib/api.js';
 import { AuthScreen } from './views/AuthScreen.js';
@@ -44,10 +44,15 @@ const NAV_ITEMS = [
 ] as const;
 
 function DashboardShell() {
+  const location = useLocation();
   const [dark, setDark] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [manualUser, setManualUser] = useState<AuthUser | null>(null);
   const hasToken = Boolean(getStoredToken());
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -101,7 +106,7 @@ function DashboardShell() {
       <aside
         className={`${
           mobileNavOpen ? 'flex' : 'hidden'
-        } w-full md:w-60 md:sticky md:top-0 md:h-screen md:overflow-y-auto shrink-0 flex-col justify-between border-b md:border-b-0 md:border-r border-[var(--color-border)] bg-[var(--color-surface)] p-4 md:flex`}
+        } relative z-20 w-full md:w-60 md:sticky md:top-0 md:h-screen md:overflow-y-auto shrink-0 flex-col justify-between border-b md:border-b-0 md:border-r border-[var(--color-border)] bg-[var(--color-surface)] p-4 md:flex`}
       >
         <div className="space-y-6">
           <div className="flex items-center gap-2.5 px-1">
@@ -122,6 +127,7 @@ function DashboardShell() {
                   key={item.to}
                   to={item.to}
                   end={item.end}
+                  onClick={() => setMobileNavOpen(false)}
                   className={({ isActive }) =>
                     `flex items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
                       isActive
