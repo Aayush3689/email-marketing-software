@@ -17,7 +17,7 @@ import {
   ShieldOff,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '../../lib/api.js';
 import { DnsProviderLogo } from './DnsProviderLogo.js';
@@ -78,26 +78,37 @@ export function DnsProviderConnectionsDialog({
     enabled: open,
   });
 
-  const providers = registryQuery.data?.providers ?? [];
+  const providers = useMemo(
+    () => registryQuery.data?.providers ?? [],
+    [registryQuery.data?.providers]
+  );
   const serverEnvironment = registryQuery.data?.serverEnvironment ?? 'production';
   const outboundPublicIp = registryQuery.data?.outboundPublicIp ?? null;
-  const connections = connectionsQuery.data?.connections ?? [];
+  const connections = useMemo(
+    () => connectionsQuery.data?.connections ?? [],
+    [connectionsQuery.data?.connections]
+  );
 
+  // Reset transient modal form state only on an open -> closed transition, never while already closed.
+  const prevOpenRef = useRef(open);
   useEffect(() => {
-    if (!open) {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!open && wasOpen) {
       setStep('catalog');
       setShowApiFallback(false);
       setFieldValues({});
       setRevealedSecrets({});
       setJustConnected(null);
-      return;
     }
-    if (initialProviderId) {
-      const matched = providers.find((p) => p.providerId === initialProviderId);
-      if (matched && matched.implementationStatus !== 'planned') {
-        setSelectedProviderId(initialProviderId);
-        setStep('connect');
-      }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !initialProviderId) return;
+    const matched = providers.find((p) => p.providerId === initialProviderId);
+    if (matched && matched.implementationStatus !== 'planned') {
+      setSelectedProviderId(initialProviderId);
+      setStep('connect');
     }
   }, [open, initialProviderId, providers]);
 

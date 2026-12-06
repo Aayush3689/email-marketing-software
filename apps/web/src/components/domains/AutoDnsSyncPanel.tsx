@@ -16,7 +16,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { api, type DomainItem } from '../../lib/api.js';
 import { DnsProviderConnectionsDialog } from './DnsProviderConnectionsDialog.js';
@@ -68,7 +68,10 @@ export function AutoDnsSyncPanel({
   const detection = detectionQuery.data?.detection;
   const binding: DnsBindingSummary | null = detectionQuery.data?.binding ?? null;
   const domainConnect = detectionQuery.data?.domainConnect;
-  const connections = connectionsQuery.data?.connections ?? [];
+  const connections = useMemo(
+    () => connectionsQuery.data?.connections ?? [],
+    [connectionsQuery.data?.connections]
+  );
   const latestOp: DnsChangeOperationRecord | undefined = opsQuery.data?.operations?.[0];
 
   useEffect(() => {
@@ -90,7 +93,7 @@ export function AutoDnsSyncPanel({
     const zones = zonesQuery.data?.zones ?? [];
     const exact = zones.find((z) => z.zoneName.toLowerCase() === domain.domainName.toLowerCase());
     if (exact) {
-      setSelectedZone(exact);
+      setSelectedZone((prev) => (prev?.zoneId === exact.zoneId ? prev : exact));
     }
   }, [zonesQuery.data?.zones, domain.domainName]);
 
