@@ -16,5 +16,5 @@ RUN mkdir -p /var/spool/mailplat /etc/mail-certs \
     && chown -R mailplat:mailplat /var/spool/mailplat /etc/mail-certs \
     && setcap 'cap_net_bind_service=+ep' /usr/local/bin/mail-engine
 USER mailplat
-EXPOSE 25 465 587 9100
+EXPOSE 25 465 587 2465 2525 2587 9100
 ENTRYPOINT ["/usr/local/bin/mail-engine"]

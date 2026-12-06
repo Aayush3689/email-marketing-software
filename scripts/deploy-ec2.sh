@@ -117,6 +117,9 @@ if [[ -d "${ROOT_DIR}/migrations" ]]; then
 fi
 
 # Step 4: Roll out updated services (preserving Postgres, Redis, RabbitMQ, and persistent volumes)
+echo "Ensuring TLS certificates and permissions for mail-engine & dovecot..."
+dc run --rm --no-deps tls-init
+
 echo "Updating application containers for RELEASE_TAG=${RELEASE_TAG}..."
 dc up -d --no-deps --no-build \
   dovecot api scheduler mailbox-service mail-engine web mail admin

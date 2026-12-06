@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHasher};
 use auth_verification::InboundAuthVerifier;
@@ -183,8 +183,10 @@ async fn main() -> Result<()> {
     let draining = Arc::new(AtomicBool::new(false));
     let mut handles: Vec<JoinHandle<Result<()>>> = Vec::new();
 
-    let metrics_listener =
-        TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], config.metrics_port))).await?;
+    let metrics_addr = SocketAddr::from(([0, 0, 0, 0], config.metrics_port));
+    let metrics_listener = TcpListener::bind(metrics_addr)
+        .await
+        .with_context(|| format!("failed to bind metrics/control listener on {metrics_addr}"))?;
     handles.push(tokio::spawn(serve_control_and_metrics(
         metrics_listener,
         config.clone(),
@@ -453,8 +455,12 @@ async fn spawn_ingress_listeners(
     let tls_acceptor = if let (Some(cert_p), Some(key_p)) =
         (&config.tls_cert_path, &config.tls_key_path)
     {
-        let cert_pem = tokio::fs::read(cert_p).await?;
-        let key_pem = tokio::fs::read(key_p).await?;
+        let cert_pem = tokio::fs::read(cert_p)
+            .await
+            .with_context(|| format!("failed to read TLS certificate at {cert_p}"))?;
+        let key_pem = tokio::fs::read(key_p)
+            .await
+            .with_context(|| format!("failed to read TLS private key at {key_p}"))?;
         Some(build_tls_acceptor_from_pem(&cert_pem, &key_pem)?)
     } else {
         if env_opt("NODE_ENV").is_some_and(|v| v.eq_ignore_ascii_case("production")) {
@@ -485,7 +491,9 @@ async fn spawn_ingress_listeners(
     ));
 
     let mx_addr = SocketAddr::from(([0, 0, 0, 0], config.smtp_port_25));
-    let mx_listener = TcpListener::bind(mx_addr).await?;
+    let mx_listener = TcpListener::bind(mx_addr)
+        .await
+        .with_context(|| format!("failed to bind SMTP MX listener on {mx_addr}"))?;
     let mx_handler = Arc::new(IngressPolicyHandler::new(
         ListenerRole::ServerToServerMx,
         Arc::clone(&creds),
@@ -560,7 +568,9 @@ async fn spawn_submission_listeners(
         ),
     ] {
         let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
-        let listener = TcpListener::bind(bind_addr).await?;
+        let listener = TcpListener::bind(bind_addr)
+            .await
+            .with_context(|| format!("failed to bind SMTP submission listener on {bind_addr}"))?;
         let sub_policy = Arc::new(IngressPolicyHandler::new(
             ListenerRole::AuthenticatedSubmission,
             Arc::clone(creds),

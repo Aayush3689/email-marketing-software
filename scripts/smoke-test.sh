@@ -24,6 +24,7 @@ wait_http_ok() {
   local name="$1"
   local url="$2"
   local attempts="${3:-20}"
+  local svc="${4:-}"
   local i=1
   while [[ $i -le $attempts ]]; do
     if curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then
@@ -34,14 +35,18 @@ wait_http_ok() {
     i=$((i + 1))
   done
   echo "FAIL: ${name} did not become healthy at ${url}" >&2
+  if [[ -n "$svc" ]]; then
+    dc ps -a "$svc" >&2 || true
+    dc logs --tail 60 "$svc" >&2 || true
+  fi
   return 1
 }
 
 echo "[1/5] Checking internal service health & readiness..."
-wait_http_ok "API /healthz" "http://127.0.0.1:4000/healthz" 25
-wait_http_ok "API /readyz" "http://127.0.0.1:4000/readyz" 25
-wait_http_ok "Rust MTA :9100/healthz" "http://127.0.0.1:9100/healthz" 20
-wait_http_ok "Mailbox Service /healthz" "http://127.0.0.1:4100/healthz" 20
+wait_http_ok "API /healthz" "http://127.0.0.1:4000/healthz" 25 api
+wait_http_ok "API /readyz" "http://127.0.0.1:4000/readyz" 25 api
+wait_http_ok "Rust MTA :9100/healthz" "http://127.0.0.1:9100/healthz" 20 mail-engine
+wait_http_ok "Mailbox Service /healthz" "http://127.0.0.1:4100/healthz" 20 mailbox-service
 
 echo "[2/5] Checking frontend containers..."
 wait_http_ok "Customer Console (web)" "http://127.0.0.1:5173/" 15

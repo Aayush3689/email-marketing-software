@@ -276,12 +276,15 @@ services:
     env_file:
       - ../../.env
     environment:
+      SMTP_PORT_25: "2525"
+      SMTP_PORT_587: "2587"
+      SMTP_PORT_465: "2465"
       TLS_CERT_PATH: ${TLS_CERT_PATH:-/etc/mail-certs/fullchain.pem}
       TLS_KEY_PATH: ${TLS_KEY_PATH:-/etc/mail-certs/privkey.pem}
     ports:
-      - "25:25"
-      - "587:587"
-      - "465:465"
+      - "25:2525"
+      - "587:2587"
+      - "465:2465"
       - "127.0.0.1:9100:9100"
     volumes:
       - spooldata:/var/spool/mailplat
