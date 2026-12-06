@@ -4,7 +4,9 @@ import type { SenderIdentityItem } from '@mail/shared-types';
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
   Eye,
+  Inbox,
   Info,
   MailCheck,
   Pencil,
@@ -15,8 +17,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { api, type DomainItem } from '../../lib/api.js';
+import { evaluateIdentityReplyRouting, resolveWebmailUrl } from '../../lib/webmail.js';
 
 function domainReadyForSending(d: DomainItem): boolean {
   return Boolean(d.ownershipVerifiedAt && d.sendingEnabled && !d.isSuspended);
@@ -38,8 +42,21 @@ export function AddSenderIdentityDialog({
   onCreated?: (identity: SenderIdentityItem) => void;
 }) {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const domainsQuery = useQuery({ queryKey: ['domains'], queryFn: () => api.listDomains() });
+  const mailboxesQuery = useQuery({
+    queryKey: ['mailboxes'],
+    queryFn: api.listMailboxes,
+    enabled: open,
+  });
+  const aliasesQuery = useQuery({
+    queryKey: ['mailbox-aliases'],
+    queryFn: api.listAliases,
+    enabled: open,
+  });
   const allDomains = domainsQuery.data?.domains ?? [];
+  const allMailboxes = mailboxesQuery.data?.mailboxes ?? [];
+  const allAliases = aliasesQuery.data?.aliases ?? [];
   const readyDomains = useMemo(() => allDomains.filter(domainReadyForSending), [allDomains]);
 
   const [domainId, setDomainId] = useState('');
@@ -51,6 +68,15 @@ export function AddSenderIdentityDialog({
   const activeDomainId = domainId || readyDomains[0]?.id || '';
   const selectedDomain = allDomains.find((d) => d.id === activeDomainId) ?? null;
 
+  const domainMailboxes = useMemo(
+    () => allMailboxes.filter((m) => m.domainId === activeDomainId && m.status === 'active'),
+    [allMailboxes, activeDomainId]
+  );
+  const domainAliases = useMemo(
+    () => allAliases.filter((a) => a.domainId === activeDomainId && a.isActive),
+    [allAliases, activeDomainId]
+  );
+
   const computedFromEmail = useMemo(() => {
     const raw = localPartOrEmail.trim().toLowerCase();
     if (!raw) return '';
@@ -61,6 +87,28 @@ export function AddSenderIdentityDialog({
   const emailDomainPart = computedFromEmail.includes('@') ? computedFromEmail.split('@')[1] ?? '' : '';
   const emailSyntaxOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(computedFromEmail);
   const domainMatches = Boolean(selectedDomain && emailDomainPart === selectedDomain.domainName.toLowerCase());
+
+  const selectedMailboxPreset = useMemo(() => {
+    if (!computedFromEmail) return '';
+    if (domainMailboxes.some((m) => m.emailAddress.toLowerCase() === computedFromEmail)) {
+      return `mb:${computedFromEmail}`;
+    }
+    if (domainAliases.some((a) => a.sourceAddress.toLowerCase() === computedFromEmail)) {
+      return `al:${computedFromEmail}`;
+    }
+    return '';
+  }, [computedFromEmail, domainMailboxes, domainAliases]);
+
+  const replyRouting = useMemo(() => {
+    if (!computedFromEmail || !emailSyntaxOk || !domainMatches || !selectedDomain) return null;
+    return evaluateIdentityReplyRouting({
+      fromEmail: computedFromEmail,
+      replyToEmail,
+      domain: selectedDomain,
+      mailboxes: allMailboxes,
+      aliases: allAliases,
+    });
+  }, [computedFromEmail, emailSyntaxOk, domainMatches, selectedDomain, replyToEmail, allMailboxes, allAliases]);
 
   const createMutation = useMutation({
     mutationFn: () => {
@@ -105,9 +153,9 @@ export function AddSenderIdentityDialog({
           <div className="flex items-start gap-2">
             <Info className="h-4 w-4 shrink-0 mt-0.5 text-[var(--color-brand)]" />
             <span>
-              Adding a sender identity authorizes a <strong>From</strong> address under your verified sending domain
-              for broadcasts, sequences, and automations. It does <strong>not</strong> provision an IMAP/POP3 hosted
-              mailbox.
+              Sender identities authorize <strong>From</strong> &amp; <strong>Reply-To</strong> headers for broadcasts,
+              sequences, and automations. To receive replies directly in Webmail, pick an existing{' '}
+              <strong>Mailbox</strong> or route replies to a valid Reply-To inbox.
             </span>
           </div>
         </div>
@@ -148,6 +196,48 @@ export function AddSenderIdentityDialog({
                 })}
               </select>
             </div>
+
+            {domainMailboxes.length > 0 || domainAliases.length > 0 ? (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
+                  Pick Existing Webmail Mailbox or Alias (Optional)
+                </label>
+                <select
+                  value={selectedMailboxPreset}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) return;
+                    if (val.startsWith('mb:')) {
+                      const addr = val.slice(3);
+                      const mb = domainMailboxes.find((m) => m.emailAddress.toLowerCase() === addr);
+                      if (mb) {
+                        setLocalPartOrEmail(mb.emailAddress);
+                        setName(mb.displayName.trim() || name.trim() || mb.localPart);
+                        setReplyToEmail(mb.emailAddress);
+                      }
+                    } else if (val.startsWith('al:')) {
+                      const addr = val.slice(3);
+                      setLocalPartOrEmail(addr);
+                      setReplyToEmail(addr);
+                    }
+                  }}
+                  className="h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-xs text-[var(--color-text)]"
+                >
+                  <option value="">Custom From address (enter manually below)</option>
+                  {domainMailboxes.map((mb) => (
+                    <option key={mb.id} value={`mb:${mb.emailAddress.toLowerCase()}`}>
+                      {mb.emailAddress}
+                      {mb.displayName ? ` (${mb.displayName})` : ''} — Webmail Inbox
+                    </option>
+                  ))}
+                  {domainAliases.map((al) => (
+                    <option key={al.id} value={`al:${al.sourceAddress.toLowerCase()}`}>
+                      {al.sourceAddress} — Alias
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
 
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
@@ -197,6 +287,54 @@ export function AddSenderIdentityDialog({
                 onChange={(e) => setReplyToEmail(e.target.value)}
                 placeholder={selectedDomain ? `help@${selectedDomain.domainName}` : 'help@yourdomain.com'}
               />
+              {replyRouting ? (
+                replyRouting.kind === 'missing-inbox' ? (
+                  <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-[var(--color-text)] space-y-1.5">
+                    <div className="flex items-start gap-1.5">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        <strong>No active Webmail inbox for replies to {replyRouting.target}.</strong> Because{' '}
+                        {selectedDomain?.domainName} uses FastConnect Inbound Hosting, subscriber replies will bounce
+                        unless you set a valid Reply-To address or create this mailbox.
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pl-5">
+                      {domainMailboxes.slice(0, 3).map((mb) => (
+                        <button
+                          key={mb.id}
+                          type="button"
+                          onClick={() => setReplyToEmail(mb.emailAddress)}
+                          className="rounded border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-muted)] cursor-pointer"
+                        >
+                          Use {mb.emailAddress}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenChange(false);
+                          navigate('/mailboxes');
+                        }}
+                        className="inline-flex items-center gap-1 font-medium text-[var(--color-brand)] hover:underline cursor-pointer"
+                      >
+                        <Inbox className="h-3 w-3" />
+                        Create Mailbox instead
+                      </button>
+                    </div>
+                  </div>
+                ) : replyRouting.kind === 'webmail-direct' ||
+                  replyRouting.kind === 'webmail-reply-to' ||
+                  replyRouting.kind === 'alias-direct' ||
+                  replyRouting.kind === 'catch-all' ? (
+                  <p className="mt-1 text-[11px] text-emerald-600 dark:text-emerald-400">
+                    {replyRouting.kind === 'catch-all'
+                      ? `Replies to ${replyRouting.target} will route to catch-all inbox ${replyRouting.catchAllEmail}.`
+                      : replyRouting.kind === 'alias-direct'
+                        ? `Replies to ${replyRouting.target} forward through your active alias.`
+                        : `Replies will land directly in Webmail inbox ${replyRouting.target}.`}
+                  </p>
+                ) : null
+              ) : null}
             </div>
 
             <label className="flex items-start gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-3 text-xs cursor-pointer">
@@ -376,9 +514,22 @@ export function SenderIdentitySelector({
 
 export function SenderIdentitiesSection() {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const identitiesQuery = useQuery({
     queryKey: ['sender-identities'],
     queryFn: () => api.listSenderIdentities(),
+  });
+  const domainsQuery = useQuery({
+    queryKey: ['domains'],
+    queryFn: () => api.listDomains(),
+  });
+  const mailboxesQuery = useQuery({
+    queryKey: ['mailboxes'],
+    queryFn: api.listMailboxes,
+  });
+  const aliasesQuery = useQuery({
+    queryKey: ['mailbox-aliases'],
+    queryFn: api.listAliases,
   });
 
   const [addOpen, setAddOpen] = useState(false);
@@ -442,20 +593,32 @@ export function SenderIdentitiesSection() {
   });
 
   const identities = identitiesQuery.data?.senderIdentities ?? [];
+  const domains = useMemo(() => domainsQuery.data?.domains ?? [], [domainsQuery.data?.domains]);
+  const mailboxes = useMemo(() => mailboxesQuery.data?.mailboxes ?? [], [mailboxesQuery.data?.mailboxes]);
+  const aliases = useMemo(() => aliasesQuery.data?.aliases ?? [], [aliasesQuery.data?.aliases]);
+  const domainById = useMemo(() => new Map(domains.map((d) => [d.id, d])), [domains]);
+  const webmailUrl = resolveWebmailUrl();
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-sm font-semibold text-[var(--color-text)]">Centralized Sender Identities</h3>
+          <h3 className="text-sm font-semibold text-[var(--color-text)]">
+            Campaign From &amp; Reply-To Identities
+          </h3>
           <p className="text-xs text-[var(--color-text-muted)]">
-            Authorize verified <strong>From</strong> addresses once and reuse them safely across Broadcasts, Sequences,
-            and Automations.
+            Authorize verified <strong>From</strong> and <strong>Reply-To</strong> addresses for Broadcasts, Sequences,
+            and Automations. Connect an existing Webmail mailbox to receive replies, or route replies to a separate inbox.
           </p>
         </div>
-        <Button size="sm" onClick={() => setAddOpen(true)}>
-          <Plus className="h-3.5 w-3.5" /> Add Sender Identity
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={() => navigate('/mailboxes')}>
+            <Inbox className="h-3.5 w-3.5" /> Manage Webmail Mailboxes
+          </Button>
+          <Button size="sm" onClick={() => setAddOpen(true)}>
+            <Plus className="h-3.5 w-3.5" /> Add Sender Identity
+          </Button>
+        </div>
       </div>
 
       {identitiesQuery.isLoading ? (
@@ -464,7 +627,7 @@ export function SenderIdentitiesSection() {
         <EmptyState
           icon={<MailCheck className="h-6 w-6" />}
           title="No sender identities configured yet"
-          description="Create your first authorized From identity backed by a verified sending domain."
+          description="Create your first authorized From identity backed by a verified sending domain or existing Webmail mailbox."
           action={
             <Button size="sm" onClick={() => setAddOpen(true)}>
               <Plus className="h-3.5 w-3.5" /> Add your first sender identity
@@ -480,7 +643,7 @@ export function SenderIdentitiesSection() {
                   <th className="px-4 py-2.5">Sender Name</th>
                   <th className="px-4 py-2.5">From Email</th>
                   <th className="px-4 py-2.5">Domain</th>
-                  <th className="px-4 py-2.5">Reply-To</th>
+                  <th className="px-4 py-2.5">Reply-To &amp; Inbox</th>
                   <th className="px-4 py-2.5">Verification</th>
                   <th className="px-4 py-2.5">Status</th>
                   <th className="px-4 py-2.5">Updated</th>
@@ -488,81 +651,129 @@ export function SenderIdentitiesSection() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--color-border)]">
-                {identities.map((item) => (
-                  <tr key={item.id} className="hover:bg-[var(--color-surface-muted)]/40">
-                    <td className="px-4 py-3 font-medium text-[var(--color-text)]">{item.name}</td>
-                    <td className="px-4 py-3 font-mono text-[var(--color-text)]">{item.fromEmail}</td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[var(--color-text)]">{item.domainName}</span>
-                        {item.domainSuspended ? (
-                          <Badge tone="danger">Suspended</Badge>
-                        ) : !item.domainVerified || !item.domainSendingEnabled ? (
-                          <Badge tone="warning">Domain Not Ready</Badge>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-[var(--color-text-muted)]">{item.replyToEmail ?? '—'}</td>
-                    <td className="px-4 py-3">
-                      <Badge tone={verificationBadgeTone(item.verificationStatus)}>
-                        {item.verificationStatus === 'verified' && <CheckCircle2 className="mr-1 inline h-3 w-3" />}
-                        {item.verificationStatus}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge tone={item.status === 'active' ? 'brand' : 'neutral'}>{item.status}</Badge>
-                    </td>
-                    <td className="px-4 py-3 text-[var(--color-text-muted)]">
-                      {new Date(item.updatedAt).toLocaleDateString()}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex justify-end gap-1.5">
-                        <Button size="sm" variant="ghost" title="View Details" onClick={() => setViewing(item)}>
-                          <Eye className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          title="Edit Sender Identity"
-                          onClick={() => {
-                            setEditing(item);
-                            setEditName(item.name);
-                            setEditReplyTo(item.replyToEmail ?? '');
-                          }}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          title="Validate Domain & Identity"
-                          disabled={validateMutation.isPending}
-                          onClick={() => validateMutation.mutate(item.id)}
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          title={item.status === 'active' ? 'Deactivate' : 'Activate'}
-                          disabled={toggleMutation.isPending}
-                          onClick={() => toggleMutation.mutate(item)}
-                        >
-                          <Power className="h-3.5 w-3.5" />
-                          {item.status === 'active' ? 'Deactivate' : 'Activate'}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          title="Delete Sender Identity"
-                          onClick={() => setDeleting(item)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-[var(--color-danger)]" />
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {identities.map((item) => {
+                  const dom = domainById.get(item.domainId);
+                  const routing = evaluateIdentityReplyRouting({
+                    fromEmail: item.fromEmail,
+                    replyToEmail: item.replyToEmail,
+                    domain: dom,
+                    mailboxes,
+                    aliases,
+                  });
+                  return (
+                    <tr key={item.id} className="hover:bg-[var(--color-surface-muted)]/40">
+                      <td className="px-4 py-3 font-medium text-[var(--color-text)]">{item.name}</td>
+                      <td className="px-4 py-3 font-mono text-[var(--color-text)]">{item.fromEmail}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[var(--color-text)]">{item.domainName}</span>
+                          {item.domainSuspended ? (
+                            <Badge tone="danger">Suspended</Badge>
+                          ) : !item.domainVerified || !item.domainSendingEnabled ? (
+                            <Badge tone="warning">Domain Not Ready</Badge>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="space-y-1">
+                          <div className="text-[var(--color-text-muted)]">
+                            {item.replyToEmail ?? 'Same as From'}
+                          </div>
+                          {routing.kind === 'webmail-direct' || routing.kind === 'webmail-reply-to' ? (
+                            <div className="flex items-center gap-1.5">
+                              <Badge tone="success">Receives replies in Webmail</Badge>
+                              <a
+                                href={webmailUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--color-brand)] hover:underline"
+                              >
+                                Webmail <ExternalLink className="h-2.5 w-2.5" />
+                              </a>
+                            </div>
+                          ) : routing.kind === 'alias-direct' ? (
+                            <Badge tone="success">Alias Forwarding</Badge>
+                          ) : routing.kind === 'catch-all' ? (
+                            <Badge tone="neutral">Catch-all: {routing.catchAllEmail}</Badge>
+                          ) : routing.kind === 'external-reply-to' ? (
+                            <Badge tone="neutral">External Reply-To</Badge>
+                          ) : routing.kind === 'missing-inbox' ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge tone="warning">No inbox for replies</Badge>
+                              <button
+                                type="button"
+                                onClick={() => navigate('/mailboxes')}
+                                className="text-[11px] font-medium text-[var(--color-brand)] hover:underline cursor-pointer"
+                              >
+                                Create Mailbox
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-[var(--color-text-muted)]">External MX domain</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <Badge tone={verificationBadgeTone(item.verificationStatus)}>
+                          {item.verificationStatus === 'verified' && <CheckCircle2 className="mr-1 inline h-3 w-3" />}
+                          {item.verificationStatus}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3">
+                        <Badge tone={item.status === 'active' ? 'brand' : 'neutral'}>{item.status}</Badge>
+                      </td>
+                      <td className="px-4 py-3 text-[var(--color-text-muted)]">
+                        {new Date(item.updatedAt).toLocaleDateString()}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex justify-end gap-1.5">
+                          <Button size="sm" variant="ghost" title="View Details" onClick={() => setViewing(item)}>
+                            <Eye className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Edit Sender Identity"
+                            onClick={() => {
+                              setEditing(item);
+                              setEditName(item.name);
+                              setEditReplyTo(item.replyToEmail ?? '');
+                            }}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Validate Domain & Identity"
+                            disabled={validateMutation.isPending}
+                            onClick={() => validateMutation.mutate(item.id)}
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            title={item.status === 'active' ? 'Deactivate' : 'Activate'}
+                            disabled={toggleMutation.isPending}
+                            onClick={() => toggleMutation.mutate(item)}
+                          >
+                            <Power className="h-3.5 w-3.5" />
+                            {item.status === 'active' ? 'Deactivate' : 'Activate'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Delete Sender Identity"
+                            onClick={() => setDeleting(item)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-[var(--color-danger)]" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -593,8 +804,26 @@ export function SenderIdentitiesSection() {
               <Input
                 value={editReplyTo}
                 onChange={(e) => setEditReplyTo(e.target.value)}
-                placeholder="Leave blank to clear"
+                placeholder="Leave blank to receive replies at From email"
               />
+              {mailboxes.some((m) => m.domainId === editing.domainId && m.status === 'active') ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--color-text-muted)]">Route to Webmail inbox:</span>
+                  {mailboxes
+                    .filter((m) => m.domainId === editing.domainId && m.status === 'active')
+                    .slice(0, 4)
+                    .map((mb) => (
+                      <button
+                        key={mb.id}
+                        type="button"
+                        onClick={() => setEditReplyTo(mb.emailAddress)}
+                        className="rounded border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] px-2 py-0.5 text-[11px] text-[var(--color-text)] hover:bg-[var(--color-surface)] cursor-pointer"
+                      >
+                        {mb.emailAddress}
+                      </button>
+                    ))}
+                </div>
+              ) : null}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="secondary" onClick={() => setEditing(null)}>

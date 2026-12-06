@@ -1,7 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "src/components",
+    "rootDir": "src",
     "outDir": "dist-test",
     "lib": ["ES2023", "DOM"]
   },
@@ -9,6 +9,8 @@
     "src/components/marketing/marketingDraftHelpers.ts",
     "src/components/marketing/marketingDraftHelpers.test.ts",
     "src/components/domains/domainUiHelpers.ts",
-    "src/components/domains/domainUiHelpers.test.ts"
+    "src/components/domains/domainUiHelpers.test.ts",
+    "src/lib/webmail.ts",
+    "src/lib/webmail.test.ts"
   ]
 }

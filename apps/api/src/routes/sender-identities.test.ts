@@ -83,6 +83,7 @@ describe('Centralized Sender Identity Management & Tenant Isolation', () => {
   before(async () => {
     server = app.listen(0);
     await new Promise<void>((resolve) => server.once('listening', resolve));
+    server.keepAliveTimeout = 60_000;
     const addr = server.address();
     if (!addr || typeof addr === 'string') throw new Error('Expected numeric port');
     baseUrl = `http://127.0.0.1:${addr.port}`;

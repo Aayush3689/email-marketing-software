@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { SenderIdentityItem } from '@mail/shared-types';
 import { AppDialog, AppSwitch, Badge, Button, Card, EmptyState, Input } from '@mail/ui';
 import {
   Copy,
@@ -12,12 +13,14 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { api, type DomainItem, type MailboxItem } from '../../lib/api.js';
+import { ApiError, api, type DomainItem, type MailboxItem } from '../../lib/api.js';
+import { resolveWebmailUrl } from '../../lib/webmail.js';
 
 const QUOTA_OPTIONS = [
   { label: '1 GB', bytes: 1_073_741_824 },
@@ -40,14 +43,8 @@ function generateStrongPassword(): string {
   return Array.from(arr, (n) => chars[n % chars.length] ?? 'A').join('');
 }
 
-function resolveWebmailUrl(): string {
-  if (typeof window === 'undefined') return 'https://mail.fastconnect.in';
-  const host = window.location.hostname;
-  if (host === 'localhost' || host === '127.0.0.1') {
-    return `${window.location.protocol}//${host}:5174`;
-  }
-  const cleanHost = host.replace(/^app\./, '');
-  return `${window.location.protocol}//mail.${cleanHost}`;
+function domainCanSendMarketing(d: DomainItem | undefined): boolean {
+  return Boolean(d?.ownershipVerifiedAt && d.sendingEnabled && !d.isSuspended);
 }
 
 export function MailboxManager({
@@ -71,10 +68,12 @@ export function MailboxManager({
   const [quotaBytes, setQuotaBytes] = useState<number>(5_368_709_120);
   const [isCatchAll, setIsCatchAll] = useState(false);
   const [autoEnableHosting, setAutoEnableHosting] = useState(true);
+  const [createSenderIdentityToo, setCreateSenderIdentityToo] = useState(true);
   const [lastCreatedCreds, setLastCreatedCreds] = useState<{
     emailAddress: string;
     domainName: string;
     mxVerified: boolean;
+    senderIdentityAdded: boolean;
   } | null>(null);
 
   // Edit / password reset modal
@@ -114,6 +113,11 @@ export function MailboxManager({
     queryFn: api.listAliases,
   });
 
+  const senderIdentitiesQuery = useQuery({
+    queryKey: ['sender-identities'],
+    queryFn: api.listSenderIdentities,
+  });
+
   const forwardingQuery = useQuery({
     queryKey: ['mailbox-forwarding', forwardingMailbox?.id],
     queryFn: () => api.listMailboxForwarding(forwardingMailbox!.id),
@@ -124,6 +128,20 @@ export function MailboxManager({
     () => (fixedDomain ? [fixedDomain] : domainsQuery.data?.domains ?? []),
     [fixedDomain, domainsQuery.data?.domains]
   );
+
+  const domainById = useMemo(() => {
+    const map = new Map<string, DomainItem>();
+    for (const d of domains) map.set(d.id, d);
+    return map;
+  }, [domains]);
+
+  const senderIdentityByEmail = useMemo(() => {
+    const map = new Map<string, SenderIdentityItem>();
+    for (const si of senderIdentitiesQuery.data?.senderIdentities ?? []) {
+      map.set(si.fromEmail.toLowerCase(), si);
+    }
+    return map;
+  }, [senderIdentitiesQuery.data?.senderIdentities]);
 
   const hostingDomains = useMemo(
     () => domains.filter((d) => d.hostingEnabled && !d.isSuspended),
@@ -155,6 +173,7 @@ export function MailboxManager({
     void qc.invalidateQueries({ queryKey: ['mailboxes'] });
     void qc.invalidateQueries({ queryKey: ['mailbox-aliases'] });
     void qc.invalidateQueries({ queryKey: ['domains'] });
+    void qc.invalidateQueries({ queryKey: ['sender-identities'] });
     if (fixedDomain) {
       void qc.invalidateQueries({ queryKey: ['domain', fixedDomain.id] });
     }
@@ -173,6 +192,7 @@ export function MailboxManager({
     setQuotaBytes(5_368_709_120);
     setIsCatchAll(false);
     setAutoEnableHosting(true);
+    setCreateSenderIdentityToo(true);
     setCreateOpen(true);
   }
 
@@ -203,20 +223,72 @@ export function MailboxManager({
         quotaBytes,
         isCatchAll,
       });
-      return { res, dom };
+
+      let senderIdentityAdded = false;
+      let senderIdentityNote: string | null = null;
+      if (createSenderIdentityToo && domainCanSendMarketing(dom)) {
+        try {
+          await api.createSenderIdentity({
+            domainId: dom.id,
+            name: displayName.trim() || res.mailbox.localPart,
+            fromEmail: res.mailbox.emailAddress,
+            replyToEmail: res.mailbox.emailAddress,
+          });
+          senderIdentityAdded = true;
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 409 || err.code === 'SENDER_IDENTITY_EXISTS')) {
+            senderIdentityAdded = true;
+          } else {
+            senderIdentityNote =
+              err instanceof Error ? err.message : 'Unable to register sender identity automatically';
+          }
+        }
+      }
+
+      return { res, dom, senderIdentityAdded, senderIdentityNote };
     },
-    onSuccess: ({ res, dom }) => {
-      toast.success(`Mailbox ${res.mailbox.emailAddress} created.`);
+    onSuccess: ({ res, dom, senderIdentityAdded, senderIdentityNote }) => {
+      if (senderIdentityAdded) {
+        toast.success(`Mailbox ${res.mailbox.emailAddress} created & enabled for Marketing.`);
+      } else {
+        toast.success(`Mailbox ${res.mailbox.emailAddress} created.`);
+        if (senderIdentityNote) {
+          toast.warning(`Marketing Sender Identity was skipped: ${senderIdentityNote}`);
+        }
+      }
       setLastCreatedCreds({
         emailAddress: res.mailbox.emailAddress,
         domainName: dom.domainName,
         mxVerified: dom.mxStatus === 'pass',
+        senderIdentityAdded,
       });
       setCreateOpen(false);
       invalidateAll();
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Unable to create mailbox');
+    },
+  });
+
+  const enableMarketingMutation = useMutation({
+    mutationFn: (mb: MailboxItem) => {
+      const dom = domainById.get(mb.domainId);
+      if (!dom || !domainCanSendMarketing(dom)) {
+        throw new Error('Domain must be verified and sending-enabled to authorize a Sender Identity.');
+      }
+      return api.createSenderIdentity({
+        domainId: mb.domainId,
+        name: mb.displayName.trim() || mb.localPart,
+        fromEmail: mb.emailAddress,
+        replyToEmail: mb.emailAddress,
+      });
+    },
+    onSuccess: (res) => {
+      toast.success(`${res.senderIdentity.fromEmail} is now enabled as a Campaign Sender Identity.`);
+      void qc.invalidateQueries({ queryKey: ['sender-identities'] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Unable to enable sender identity');
     },
   });
 
@@ -347,6 +419,9 @@ export function MailboxManager({
                 {webmailUrl}
               </a>{' '}
               using <strong>{lastCreatedCreds.emailAddress}</strong> and the password you set.
+              {lastCreatedCreds.senderIdentityAdded
+                ? ' Also registered as an active Sender Identity for Broadcasts & Automations.'
+                : ''}
               {!lastCreatedCreds.mxVerified
                 ? ` Make sure your MX record for ${lastCreatedCreds.domainName} is verified in Domains & DNS so inbound emails arrive here.`
                 : ''}
@@ -496,36 +571,61 @@ export function MailboxManager({
           />
         ) : (
           <div className="divide-y divide-[var(--color-border)]">
-            {mailboxes.map((mb) => (
-              <div
-                key={mb.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono font-medium text-[var(--color-text)]">{mb.emailAddress}</span>
-                    <Badge tone={mb.status === 'active' ? 'success' : 'danger'}>{mb.status}</Badge>
-                    {mb.isCatchAll ? <Badge tone="brand">Catch-All</Badge> : null}
+            {mailboxes.map((mb) => {
+              const matchingIdentity = senderIdentityByEmail.get(mb.emailAddress.toLowerCase());
+              const mbDomain = domainById.get(mb.domainId);
+              const canEnableMarketing =
+                !matchingIdentity && mb.status === 'active' && domainCanSendMarketing(mbDomain);
+              return (
+                <div
+                  key={mb.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-medium text-[var(--color-text)]">{mb.emailAddress}</span>
+                      <Badge tone={mb.status === 'active' ? 'success' : 'danger'}>{mb.status}</Badge>
+                      {mb.isCatchAll ? <Badge tone="brand">Catch-All</Badge> : null}
+                      {matchingIdentity ? (
+                        <Badge tone={matchingIdentity.status === 'active' ? 'brand' : 'neutral'}>
+                          <Send className="mr-1 inline h-2.5 w-2.5" />
+                          {matchingIdentity.status === 'active'
+                            ? 'Used in Marketing'
+                            : 'Marketing Identity Inactive'}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="text-[11px] text-[var(--color-text-muted)]">
+                      {mb.displayName ? `${mb.displayName} • ` : ''}
+                      Storage: {formatBytes(mb.usedBytes)} / {formatBytes(mb.quotaBytes)}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-[var(--color-text-muted)]">
-                    {mb.displayName ? `${mb.displayName} • ` : ''}
-                    Storage: {formatBytes(mb.usedBytes)} / {formatBytes(mb.quotaBytes)}
-                  </div>
-                </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      setForwardingMailbox(mb);
-                      setForwardAddress('');
-                      setKeepLocalCopy(true);
-                    }}
-                  >
-                    <Forward className="mr-1 h-3 w-3" />
-                    Forwarding
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {canEnableMarketing ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={enableMarketingMutation.isPending}
+                        onClick={() => enableMarketingMutation.mutate(mb)}
+                        title="Add as a Campaign Sender Identity so Broadcasts and Automations can send from this address"
+                      >
+                        <Send className="mr-1 h-3 w-3" />
+                        Enable for Marketing
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setForwardingMailbox(mb);
+                        setForwardAddress('');
+                        setKeepLocalCopy(true);
+                      }}
+                    >
+                      <Forward className="mr-1 h-3 w-3" />
+                      Forwarding
+                    </Button>
                   <Button
                     variant="secondary"
                     size="sm"
@@ -563,7 +663,8 @@ export function MailboxManager({
                   </Button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
@@ -744,6 +845,25 @@ export function MailboxManager({
               />
             </div>
           </div>
+
+          {selectedCreateDomain ? (
+            domainCanSendMarketing(selectedCreateDomain) ? (
+              <div className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-2.5 space-y-1">
+                <AppSwitch
+                  checked={createSenderIdentityToo}
+                  onCheckedChange={setCreateSenderIdentityToo}
+                  label="Also add as a verified Sender Identity for Broadcasts & Automations"
+                />
+                <p className="text-[11px] text-[var(--color-text-muted)]">
+                  Lets you select this address in Campaign Broadcasts and Sequences immediately, with subscriber replies landing in this Webmail inbox.
+                </p>
+              </div>
+            ) : (
+              <p className="text-[11px] text-[var(--color-text-muted)]">
+                Tip: Once {selectedCreateDomain.domainName} has verified ownership &amp; sending enabled, you can enable this mailbox as a Campaign Sender Identity in 1 click.
+              </p>
+            )
+          ) : null}
 
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="ghost" onClick={() => setCreateOpen(false)}>
