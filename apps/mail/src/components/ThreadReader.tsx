@@ -12,7 +12,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { MessageDto } from '../lib/api.js';
 import { sanitizeEmailHtml } from '../lib/sanitize.js';
 
@@ -32,9 +32,20 @@ export function ThreadReader({
   onEditDraft?: (msg: MessageDto) => void;
   onDownloadAttachment: (messageId: string, partId: string, filename: string) => void;
 }) {
+  const latestId = messages.length > 0 ? messages[messages.length - 1]!.id : null;
   const [expandedIds, setExpandedIds] = useState<Set<string>>(
-    () => new Set(messages.length > 0 ? [messages[messages.length - 1]!.id] : [])
+    () => new Set(latestId ? [latestId] : [])
   );
+
+  useEffect(() => {
+    if (!latestId) return;
+    setExpandedIds((prev) => {
+      if (prev.has(latestId)) return prev;
+      const next = new Set(prev);
+      next.add(latestId);
+      return next;
+    });
+  }, [latestId]);
 
   const latest = messages[messages.length - 1];
   if (!latest) return null;

@@ -73,6 +73,7 @@ export interface ImapClientLike {
     options?: { uid?: boolean },
   ): Promise<boolean>;
   getQuota?(path?: string): Promise<{ storage?: { used?: number; limit?: number } } | false>;
+  noop?(): Promise<void>;
   on?(event: string, listener: (...args: unknown[]) => void): void;
   off?(event: string, listener: (...args: unknown[]) => void): void;
 }
@@ -86,7 +87,7 @@ export interface DovecotBackendConfig {
   masterPassword: string;
   pgPool: Pool;
   spool: SpoolWriter;
-  clientFactory?: (mailboxEmail: string) => ImapClientLike;
+  clientFactory?: (mailboxEmail: string, options?: { watch?: boolean }) => ImapClientLike;
 }
 
 interface SystemFolderMeta {
@@ -165,12 +166,20 @@ export class DovecotMailboxBackend implements MailboxBackend {
     string,
     { filename: string; contentType: string; bytes: Buffer; expiresAt: number }
   >();
+  private readonly eventHubs = new Map<
+    string,
+    {
+      listeners: Set<(event: { type: string; unreadInbox: number }) => void>;
+      graceTimer?: NodeJS.Timeout;
+      stop: () => void;
+    }
+  >();
 
   constructor(private readonly cfg: DovecotBackendConfig) {}
 
-  private createClient(mailboxEmail: string): ImapClientLike {
+  private createClient(mailboxEmail: string, options?: { watch?: boolean }): ImapClientLike {
     if (this.cfg.clientFactory) {
-      return this.cfg.clientFactory(mailboxEmail);
+      return this.cfg.clientFactory(mailboxEmail, options);
     }
     const authUser = `${mailboxEmail.trim().toLowerCase()}*${this.cfg.masterUser}`;
     return new ImapFlow({
@@ -184,7 +193,8 @@ export class DovecotMailboxBackend implements MailboxBackend {
       tls: {
         rejectUnauthorized: this.cfg.rejectUnauthorized,
       },
-      socketTimeout: 15_000,
+      // Persistent IDLE watch sockets must not drop after 15s of normal idle silence.
+      socketTimeout: options?.watch ? 10 * 60_000 : 15_000,
       greetingTimeout: 10_000,
       logger: false,
     }) as unknown as ImapClientLike;
@@ -446,7 +456,7 @@ export class DovecotMailboxBackend implements MailboxBackend {
         if (!lock) continue;
         try {
           const uidsRaw = await client.search(baseCriteria, { uid: true });
-          const uids = Array.isArray(uidsRaw) ? uidsRaw : [];
+          const uids = Array.isArray(uidsRaw) ? [...uidsRaw].sort((a, b) => a - b) : [];
           if (uids.length === 0) continue;
 
           // Keep latest 300 matching messages per folder for responsive UI latency
@@ -1189,61 +1199,169 @@ export class DovecotMailboxBackend implements MailboxBackend {
     mailboxEmail: string,
     listener: (event: { type: string; unreadInbox: number }) => void,
   ): () => void {
-    let closed = false;
-    let activeClient: ImapClientLike | null = null;
-    let reconnectTimer: NodeJS.Timeout | undefined;
-
-    const startWatch = async () => {
-      if (closed) return;
-      try {
-        const client = this.createClient(mailboxEmail);
-        activeClient = client;
-        await client.connect();
-        if (closed) {
-          await client.logout().catch(() => client.close());
-          return;
-        }
-        const lock = await client.getMailboxLock('INBOX');
-
-        const notify = async () => {
-          if (closed) return;
-          try {
-            const unseen = await client.search({ seen: false }, { uid: true });
-            listener({
-              type: 'mailbox_updated',
-              unreadInbox: Array.isArray(unseen) ? unseen.length : 0,
-            });
-          } catch {
-            // ignore transient search error
-          }
-        };
-
-        client.on?.('exists', () => {
-          void notify();
-        });
-        client.on?.('flags', () => {
-          void notify();
-        });
-        client.on?.('close', () => {
-          lock.release();
-          if (!closed) {
-            reconnectTimer = setTimeout(() => void startWatch(), 5_000);
-          }
-        });
-      } catch {
-        if (!closed) {
-          reconnectTimer = setTimeout(() => void startWatch(), 10_000);
-        }
+    const key = mailboxEmail.trim().toLowerCase();
+    let hub = this.eventHubs.get(key);
+    if (hub) {
+      if (hub.graceTimer) {
+        clearTimeout(hub.graceTimer);
+        delete hub.graceTimer;
       }
-    };
+      hub.listeners.add(listener);
+    } else {
+      const listeners = new Set<(event: { type: string; unreadInbox: number }) => void>([listener]);
+      let closed = false;
+      let activeClient: ImapClientLike | null = null;
+      let activeLock: { release: () => void } | null = null;
+      let reconnectTimer: NodeJS.Timeout | undefined;
+      let heartbeatTimer: NodeJS.Timeout | undefined;
+      let notifyInFlight = false;
+      let notifyQueued = false;
 
-    void startWatch();
+      const scheduleReconnect = (delayMs: number) => {
+        if (closed || reconnectTimer) return;
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = undefined;
+          void startWatch();
+        }, delayMs);
+        reconnectTimer.unref?.();
+      };
 
+      const broadcast = (event: { type: string; unreadInbox: number }) => {
+        for (const fn of listeners) {
+          try {
+            fn(event);
+          } catch {
+            // ignore individual subscriber errors
+          }
+        }
+      };
+
+      const startWatch = async () => {
+        if (closed) return;
+        try {
+          const client = this.createClient(mailboxEmail, { watch: true });
+          activeClient = client;
+
+          const cleanupClient = () => {
+            if (heartbeatTimer) {
+              clearInterval(heartbeatTimer);
+              heartbeatTimer = undefined;
+            }
+            activeLock?.release();
+            activeLock = null;
+            if (activeClient === client) {
+              activeClient = null;
+            }
+          };
+
+          client.on?.('error', () => {
+            cleanupClient();
+            scheduleReconnect(3_000);
+          });
+
+          await client.connect();
+          if (closed) {
+            await client.logout().catch(() => client.close());
+            return;
+          }
+
+          const lock = await client.getMailboxLock('INBOX');
+          if (closed) {
+            lock.release();
+            await client.logout().catch(() => client.close());
+            return;
+          }
+          activeLock = lock;
+
+          const notify = async () => {
+            if (closed) return;
+            if (notifyInFlight) {
+              notifyQueued = true;
+              return;
+            }
+            notifyInFlight = true;
+            try {
+              const unseen = await client.search({ seen: false }, { uid: true });
+              broadcast({
+                type: 'mailbox_updated',
+                unreadInbox: Array.isArray(unseen) ? unseen.length : 0,
+              });
+            } catch {
+              // ignore transient search error
+            } finally {
+              notifyInFlight = false;
+              if (notifyQueued && !closed) {
+                notifyQueued = false;
+                void notify();
+              }
+            }
+          };
+
+          client.on?.('exists', () => {
+            void notify();
+          });
+          client.on?.('flags', () => {
+            void notify();
+          });
+          client.on?.('expunge', () => {
+            void notify();
+          });
+          client.on?.('close', () => {
+            cleanupClient();
+            scheduleReconnect(3_000);
+          });
+
+          heartbeatTimer = setInterval(() => {
+            if (!closed) {
+              void client.noop?.().catch(() => undefined);
+            }
+          }, 90_000);
+          heartbeatTimer.unref?.();
+
+          // Sync once immediately upon (re)connect so updates during brief disconnects are pushed.
+          void notify();
+        } catch {
+          scheduleReconnect(5_000);
+        }
+      };
+
+      const stop = () => {
+        closed = true;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = undefined;
+        }
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = undefined;
+        }
+        activeLock?.release();
+        activeLock = null;
+        const client = activeClient;
+        activeClient = null;
+        if (client) {
+          void client.logout().catch(() => client.close());
+        }
+      };
+
+      hub = { listeners, stop };
+      this.eventHubs.set(key, hub);
+      void startWatch();
+    }
+
+    const currentHub = hub;
     return () => {
-      closed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (activeClient) {
-        void activeClient.logout().catch(() => activeClient?.close());
+      currentHub.listeners.delete(listener);
+      if (currentHub.listeners.size === 0 && !currentHub.graceTimer) {
+        currentHub.graceTimer = setTimeout(() => {
+          if (currentHub.listeners.size === 0) {
+            currentHub.stop();
+            if (this.eventHubs.get(key) === currentHub) {
+              this.eventHubs.delete(key);
+            }
+          }
+        }, 2_000);
+        currentHub.graceTimer.unref?.();
       }
     };
   }

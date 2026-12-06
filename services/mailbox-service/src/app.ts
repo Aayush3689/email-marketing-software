@@ -66,9 +66,16 @@ const patchSchema = z.object({
 export function createMailboxApp(deps: MailboxServiceDeps): Express {
   const app = express();
   app.disable('x-powered-by');
+  app.set('etag', false);
   app.use(helmet());
   app.use(cors({ origin: deps.corsOrigins, credentials: true }));
   app.use(express.json({ limit: '12mb' }));
+  app.use('/mail/v1', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    next();
+  });
 
   const key = new TextEncoder().encode(deps.jwtSecret);
 
@@ -293,18 +300,25 @@ export function createMailboxApp(deps: MailboxServiceDeps): Express {
 
   app.get('/mail/v1/events', requireMailboxAuth, (req: MailAuthRequest, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
+    res.write(': connected\n\n');
 
     const unsubscribe = deps.backend.subscribeEvents(req.mailboxEmail!, (ev) => {
       res.write(`data: ${JSON.stringify(ev)}\n\n`);
     });
     const ping = setInterval(() => res.write(': ping\n\n'), 20_000);
-    req.on('close', () => {
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       clearInterval(ping);
       unsubscribe();
-    });
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
   });
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

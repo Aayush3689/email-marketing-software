@@ -188,6 +188,20 @@ class MockImapClient implements ImapClientLike {
     return { destination: destName };
   }
 
+  private readonly eventListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+
+  on(event: string, listener: (...args: unknown[]) => void): void {
+    const set = this.eventListeners.get(event) ?? new Set<(...args: unknown[]) => void>();
+    set.add(listener);
+    this.eventListeners.set(event, set);
+  }
+
+  emit(event: string, ...args: unknown[]): void {
+    for (const fn of this.eventListeners.get(event) ?? []) {
+      fn(...args);
+    }
+  }
+
   async messageDelete(range: Record<string, unknown>): Promise<boolean> {
     const uid = Number(range.uid);
     const list = this.folders.get(this.activePath) ?? [];
@@ -343,6 +357,54 @@ describe('Webmail MIME & DovecotMailboxBackend', () => {
       });
       assert.equal(mockImap.deletedUids.length, 1);
       assert.equal(computeThreadId({ messageId: '<abc@fastconnect.in>' }).startsWith('m_'), true);
+    } finally {
+      await rm(tmpSpool, { recursive: true, force: true });
+    }
+  });
+
+  it('multiplexes SSE IMAP watchers per mailbox with watch option and pushes on exists/connect', async () => {
+    const tmpSpool = await mkdtemp(path.join(os.tmpdir(), 'fastconnect-watch-spool-'));
+    const mockImap = new MockImapClient();
+    let watchClientsCreated = 0;
+
+    const backend = new DovecotMailboxBackend({
+      imapHost: '127.0.0.1',
+      imapPort: 993,
+      imapSecure: true,
+      rejectUnauthorized: false,
+      masterUser: 'master',
+      masterPassword: 'secret',
+      pgPool: {} as unknown as Pool,
+      spool: new LocalSpoolWriter(tmpSpool),
+      clientFactory: (_email, options) => {
+        if (options?.watch) watchClientsCreated += 1;
+        return mockImap;
+      },
+    });
+
+    try {
+      const evA: Array<{ type: string; unreadInbox: number }> = [];
+      const evB: Array<{ type: string; unreadInbox: number }> = [];
+
+      const unsubA = backend.subscribeEvents('support@fastconnect.in', (ev) => evA.push(ev));
+      const unsubB = backend.subscribeEvents('SUPPORT@fastconnect.in', (ev) => evB.push(ev));
+
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(watchClientsCreated, 1, 'Multiple tabs/watchers for same mailbox share one IMAP watch connection');
+      assert.equal(evA.length >= 1, true, 'Initial connect triggers immediate sync notification');
+
+      await mockImap.append('INBOX', Buffer.from('Subject: Reply\r\n\r\nHello'), []);
+      mockImap.emit('exists');
+      await new Promise((r) => setTimeout(r, 30));
+
+      assert.equal(evA.some((e) => e.unreadInbox === 1), true);
+      assert.equal(evB.some((e) => e.unreadInbox === 1), true);
+
+      // Should not throw when IMAP socket emits an error
+      mockImap.emit('error', new Error('Transient socket reset'));
+
+      unsubA();
+      unsubB();
     } finally {
       await rm(tmpSpool, { recursive: true, force: true });
     }

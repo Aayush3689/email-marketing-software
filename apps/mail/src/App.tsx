@@ -73,14 +73,17 @@ export function App() {
     document.documentElement.classList.toggle('dark', dark);
   }, [dark]);
 
-  // Real-time SSE mailbox refresh (driven by Dovecot IMAP IDLE)
+  // Real-time SSE mailbox refresh (driven by Dovecot IMAP IDLE) + 5s visible-tab fallback sync
   useEffect(() => {
     if (!token) return;
-    const es = new EventSource(`/mail/v1/events?token=${encodeURIComponent(token)}`);
-    es.onmessage = () => {
+    const refreshAll = () => {
       void qc.invalidateQueries({ queryKey: ['folders'] });
       void qc.invalidateQueries({ queryKey: ['threads'] });
+      void qc.invalidateQueries({ queryKey: ['thread'] });
     };
+    const es = new EventSource(`/mail/v1/events?token=${encodeURIComponent(token)}`);
+    es.onopen = refreshAll;
+    es.onmessage = refreshAll;
     return () => es.close();
   }, [token, qc]);
 
@@ -88,6 +91,8 @@ export function App() {
     queryKey: ['folders'],
     queryFn: () => api.getFolders(),
     enabled: Boolean(token),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
 
   const threadsQuery = useQuery({
@@ -108,12 +113,16 @@ export function App() {
         pageSize: 50,
       }),
     enabled: Boolean(token) && activeView === 'mail',
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
 
   const threadDetailQuery = useQuery({
     queryKey: ['thread', selectedThreadId],
     queryFn: () => api.getThread(selectedThreadId!),
     enabled: Boolean(token && selectedThreadId),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
 
   const contactsQuery = useQuery({
@@ -239,6 +248,7 @@ export function App() {
             onClick={() => {
               void qc.invalidateQueries({ queryKey: ['folders'] });
               void qc.invalidateQueries({ queryKey: ['threads'] });
+              void qc.invalidateQueries({ queryKey: ['thread'] });
             }}
           >
             <RefreshCw className={`h-4 w-4 ${threadsQuery.isFetching ? 'animate-spin' : ''}`} />
@@ -402,6 +412,28 @@ export function App() {
                     <Skeleton className="h-14 w-full" />
                     <Skeleton className="h-14 w-full" />
                   </div>
+                ) : threadsQuery.isError ? (
+                  <EmptyState
+                    icon={<ShieldAlert className="h-5 w-5 text-[var(--color-danger)]" />}
+                    title="Unable to load messages"
+                    description={
+                      threadsQuery.error instanceof Error
+                        ? threadsQuery.error.message
+                        : 'Mailbox sync failed. Please retry.'
+                    }
+                    action={
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          void foldersQuery.refetch();
+                          void threadsQuery.refetch();
+                        }}
+                      >
+                        Retry
+                      </Button>
+                    }
+                  />
                 ) : (threadsQuery.data?.threads.length ?? 0) === 0 ? (
                   <EmptyState
                     icon={<Inbox className="h-5 w-5" />}

@@ -70,6 +70,7 @@ export class WebmailApiClient {
     const token = this.getToken();
     const res = await fetch(`${API_BASE}${path}`, {
       ...init,
+      cache: 'no-store',
       headers: {
         'content-type': 'application/json',
         ...(token ? { authorization: `Bearer ${token}` } : {}),
