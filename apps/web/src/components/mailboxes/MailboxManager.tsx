@@ -70,6 +70,12 @@ export function MailboxManager({
   const [showPassword, setShowPassword] = useState(false);
   const [quotaBytes, setQuotaBytes] = useState<number>(5_368_709_120);
   const [isCatchAll, setIsCatchAll] = useState(false);
+  const [autoEnableHosting, setAutoEnableHosting] = useState(true);
+  const [lastCreatedCreds, setLastCreatedCreds] = useState<{
+    emailAddress: string;
+    domainName: string;
+    mxVerified: boolean;
+  } | null>(null);
 
   // Edit / password reset modal
   const [editingMailbox, setEditingMailbox] = useState<MailboxItem | null>(null);
@@ -155,8 +161,10 @@ export function MailboxManager({
     onRefreshDomain?.();
   }
 
+  const activeDomains = useMemo(() => domains.filter((d) => !d.isSuspended), [domains]);
+
   function openCreateModal() {
-    const defaultDom = fixedDomain ?? hostingDomains[0] ?? domains[0];
+    const defaultDom = fixedDomain ?? hostingDomains[0] ?? activeDomains[0] ?? domains[0];
     setFormDomainId(defaultDom?.id ?? '');
     setLocalPart('');
     setDisplayName('');
@@ -164,6 +172,7 @@ export function MailboxManager({
     setShowPassword(false);
     setQuotaBytes(5_368_709_120);
     setIsCatchAll(false);
+    setAutoEnableHosting(true);
     setCreateOpen(true);
   }
 
@@ -176,10 +185,16 @@ export function MailboxManager({
   }
 
   const createMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const dom = domains.find((d) => d.id === formDomainId);
       if (!dom) throw new Error('Select a valid domain');
-      return api.createMailbox({
+      if (!dom.hostingEnabled) {
+        if (!autoEnableHosting) {
+          throw new Error('Enable Inbound Mail Hosting on this domain before creating mailboxes.');
+        }
+        await api.updateDomain(dom.id, { hostingEnabled: true });
+      }
+      const res = await api.createMailbox({
         domainId: dom.id,
         domainName: dom.domainName,
         localPart: localPart.trim().toLowerCase(),
@@ -188,9 +203,15 @@ export function MailboxManager({
         quotaBytes,
         isCatchAll,
       });
+      return { res, dom };
     },
-    onSuccess: (res) => {
+    onSuccess: ({ res, dom }) => {
       toast.success(`Mailbox ${res.mailbox.emailAddress} created.`);
+      setLastCreatedCreds({
+        emailAddress: res.mailbox.emailAddress,
+        domainName: dom.domainName,
+        mxVerified: dom.mxStatus === 'pass',
+      });
       setCreateOpen(false);
       invalidateAll();
     },
@@ -309,14 +330,42 @@ export function MailboxManager({
 
   return (
     <div className="space-y-5">
-      {/* Hosting warning if no domain has inbound hosting enabled */}
+      {lastCreatedCreds ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3.5 text-xs text-[var(--color-text)]">
+          <div className="space-y-0.5">
+            <div className="font-semibold">
+              Mailbox created: <span className="font-mono">{lastCreatedCreds.emailAddress}</span>
+            </div>
+            <div className="text-[var(--color-text-muted)]">
+              Sign in at{' '}
+              <a
+                href={webmailUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-[var(--color-brand)] underline"
+              >
+                {webmailUrl}
+              </a>{' '}
+              using <strong>{lastCreatedCreds.emailAddress}</strong> and the password you set.
+              {!lastCreatedCreds.mxVerified
+                ? ` Make sure your MX record for ${lastCreatedCreds.domainName} is verified in Domains & DNS so inbound emails arrive here.`
+                : ''}
+            </div>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => setLastCreatedCreds(null)}>
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
+
+      {/* Hosting info if no domain has inbound hosting enabled */}
       {fixedDomain && !fixedDomain.hostingEnabled ? (
         <div className="flex flex-wrap items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-[var(--color-text)]">
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <div className="space-y-0.5">
             <div className="font-medium">Inbound Mail Hosting is currently turned off for {fixedDomain.domainName}</div>
             <div className="text-[var(--color-text-muted)]">
-              Turn on the <strong>Inbound Hosting</strong> toggle above and ensure your MX record is verified before creating mailboxes and signing into Webmail.
+              Creating a mailbox will automatically turn on Inbound Mail Hosting for {fixedDomain.domainName} (just verify your MX record in DNS Setup to receive inbound email).
             </div>
           </div>
         </div>
@@ -324,9 +373,9 @@ export function MailboxManager({
         <div className="flex flex-wrap items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-[var(--color-text)]">
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <div className="space-y-0.5">
-            <div className="font-medium">No domains have Inbound Mail Hosting enabled yet</div>
+            <div className="font-medium">Inbound Mail Hosting is off on your domains</div>
             <div className="text-[var(--color-text-muted)]">
-              Open a domain in <strong>Domains &amp; DNS → Hosting</strong> and enable <strong>Inbound Mail Hosting</strong> so Dovecot can accept mail for new mailboxes.
+              Click <strong>Create Mailbox</strong> to set up an inbox and password—FastConnect can turn on Inbound Mail Hosting automatically when creating the mailbox.
             </div>
           </div>
         </div>
@@ -395,7 +444,7 @@ export function MailboxManager({
           <Button
             size="sm"
             onClick={openCreateModal}
-            disabled={fixedDomain ? !fixedDomain.hostingEnabled || fixedDomain.isSuspended : hostingDomains.length === 0}
+            disabled={fixedDomain ? fixedDomain.isSuspended : activeDomains.length === 0}
           >
             <Plus className="mr-1.5 h-3.5 w-3.5" />
             Create Mailbox
@@ -432,14 +481,12 @@ export function MailboxManager({
             icon={<MailPlus className="h-5 w-5" />}
             title="No mailboxes created yet"
             description={
-              fixedDomain && !fixedDomain.hostingEnabled
-                ? 'Enable Inbound Mail Hosting above, then click Create Mailbox to provision your first inbox.'
-                : hostingDomains.length === 0
-                  ? 'Add a domain and enable Inbound Mail Hosting to create team mailboxes.'
-                  : 'Create your first custom domain inbox (e.g. support@, hello@) to receive mail and sign into Webmail.'
+              activeDomains.length === 0
+                ? 'Add a domain in Domains & DNS first, then create your custom domain inbox and password here.'
+                : 'Create your first custom domain inbox (e.g. support@, hello@) with its own Webmail login password.'
             }
             action={
-              (fixedDomain ? fixedDomain.hostingEnabled && !fixedDomain.isSuspended : hostingDomains.length > 0) ? (
+              (fixedDomain ? !fixedDomain.isSuspended : activeDomains.length > 0) ? (
                 <Button size="sm" onClick={openCreateModal}>
                   <Plus className="mr-1.5 h-3.5 w-3.5" />
                   Create Mailbox
@@ -582,12 +629,22 @@ export function MailboxManager({
                 required
               >
                 {domains.map((d) => (
-                  <option key={d.id} value={d.id} disabled={!d.hostingEnabled || d.isSuspended}>
+                  <option key={d.id} value={d.id} disabled={d.isSuspended}>
                     {d.domainName}
-                    {!d.hostingEnabled ? ' (Enable Inbound Hosting first)' : d.isSuspended ? ' (Suspended)' : ''}
+                    {d.isSuspended ? ' (Suspended)' : !d.hostingEnabled ? ' (Inbound hosting will be enabled)' : ''}
                   </option>
                 ))}
               </select>
+            </div>
+          ) : null}
+
+          {selectedCreateDomain && !selectedCreateDomain.hostingEnabled ? (
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5">
+              <AppSwitch
+                checked={autoEnableHosting}
+                onCheckedChange={setAutoEnableHosting}
+                label={`Enable Inbound Mail Hosting on ${selectedCreateDomain.domainName}`}
+              />
             </div>
           ) : null}
 

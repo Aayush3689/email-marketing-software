@@ -121,11 +121,15 @@ export function AddDomainWizard({
   onOpenChange,
   onCompleted,
   onContinueToSenderIdentities,
+  onContinueToMailboxes,
+  autoDnsEnabled = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCompleted: (domainId: string) => void;
   onContinueToSenderIdentities?: (domain: DomainItem) => void;
+  onContinueToMailboxes?: (domain: DomainItem) => void;
+  autoDnsEnabled?: boolean | undefined;
 }) {
   const [step, setStep] = useState<WizardStep>(1);
   const [domainName, setDomainName] = useState('');
@@ -372,53 +376,55 @@ export function AddDomainWizard({
               </div>
             </div>
 
-            <div>
-              <label className="block text-sm font-medium text-[var(--color-text)]">
-                DNS connection method
-              </label>
-              <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => setSetupMethod('manual')}
-                  className={`rounded-lg border p-3 text-left transition ${
-                    setupMethod === 'manual'
-                      ? 'border-[var(--color-accent)] bg-[var(--color-surface-muted)]'
-                      : 'border-[var(--color-border)]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-[var(--color-text)]">Manual DNS Setup</span>
-                    <Badge tone="success">Available</Badge>
-                  </div>
-                  <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                    Copy dynamically generated records and paste them into any DNS provider.
+            {autoDnsEnabled ? (
+              <div>
+                <label className="block text-sm font-medium text-[var(--color-text)]">
+                  DNS connection method
+                </label>
+                <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setSetupMethod('manual')}
+                    className={`rounded-lg border p-3 text-left transition ${
+                      setupMethod === 'manual'
+                        ? 'border-[var(--color-accent)] bg-[var(--color-surface-muted)]'
+                        : 'border-[var(--color-border)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-medium text-[var(--color-text)]">Manual DNS Setup</span>
+                      <Badge tone="success">Available</Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                      Copy dynamically generated records and paste them into any DNS provider.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSetupMethod('automatic')}
+                    className={`rounded-lg border p-3 text-left transition ${
+                      setupMethod === 'automatic'
+                        ? 'border-[var(--color-accent)] bg-[var(--color-surface-muted)]'
+                        : 'border-[var(--color-border)] hover:border-[var(--color-border-strong)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-medium text-[var(--color-text)]">Automatic Provider Setup</span>
+                      <Badge tone="brand">Tier 1 Beta</Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                      Auto-detect NS host, inspect zone, review diff &amp; apply (Cloudflare, Route 53, GoDaddy, Spaceship, Namecheap, Porkbun).
+                    </p>
+                  </button>
+                </div>
+                {setupMethod === 'automatic' ? (
+                  <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                    FastConnect inspects your live nameservers and previews all proposed DNS changes safely before
+                    requesting explicit confirmation.
                   </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSetupMethod('automatic')}
-                  className={`rounded-lg border p-3 text-left transition ${
-                    setupMethod === 'automatic'
-                      ? 'border-[var(--color-accent)] bg-[var(--color-surface-muted)]'
-                      : 'border-[var(--color-border)] hover:border-[var(--color-border-strong)]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-[var(--color-text)]">Automatic Provider Setup</span>
-                    <Badge tone="brand">Tier 1 Beta</Badge>
-                  </div>
-                  <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                    Auto-detect NS host, inspect zone, review diff &amp; apply (Cloudflare, Route 53, GoDaddy, Spaceship, Namecheap, Porkbun).
-                  </p>
-                </button>
+                ) : null}
               </div>
-              {setupMethod === 'automatic' ? (
-                <p className="mt-2 text-xs text-[var(--color-text-muted)]">
-                  FastConnect inspects your live nameservers and previews all proposed DNS changes safely before
-                  requesting explicit confirmation.
-                </p>
-              ) : null}
-            </div>
+            ) : null}
 
             <div className="flex items-center justify-end gap-2 border-t border-[var(--color-border)] pt-4">
               <Button type="button" variant="ghost" onClick={() => handleClose(false)}>
@@ -433,7 +439,7 @@ export function AddDomainWizard({
         )}
 
         {/* STEP 2A: Automatic Multi-Provider Setup */}
-        {step === 2 && createdDomain && setupMethod === 'automatic' && (
+        {step === 2 && createdDomain && autoDnsEnabled && setupMethod === 'automatic' && (
           <div className="space-y-4">
             <AutoDnsSyncPanel
               domain={createdDomain}
@@ -468,7 +474,7 @@ export function AddDomainWizard({
         )}
 
         {/* STEP 2: Verify Ownership */}
-        {step === 2 && createdDomain && setupMethod === 'manual' && (
+        {step === 2 && createdDomain && (!autoDnsEnabled || setupMethod === 'manual') && (
           <div className="space-y-5">
             <div>
               <h4 className="text-sm font-semibold text-[var(--color-text)]">
@@ -843,6 +849,21 @@ export function AddDomainWizard({
                   }}
                 >
                   Continue to Sender Identities
+                  <ArrowRight className="ml-1.5 h-4 w-4" />
+                </Button>
+              ) : null}
+              {createdDomain.hostingEnabled ? (
+                <Button
+                  type="button"
+                  variant={createdDomain.sendingEnabled ? 'secondary' : 'primary'}
+                  onClick={() => {
+                    const dom = createdDomain;
+                    onCompleted(dom.id);
+                    handleClose(false);
+                    onContinueToMailboxes?.(dom);
+                  }}
+                >
+                  Create Mailboxes &amp; Passwords
                   <ArrowRight className="ml-1.5 h-4 w-4" />
                 </Button>
               ) : null}

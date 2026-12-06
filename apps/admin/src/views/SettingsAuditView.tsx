@@ -13,6 +13,7 @@ export function SettingsAuditView() {
   const [complaintThresh, setComplaintThresh] = useState(0.2);
   const [banner, setBanner] = useState('');
   const [requireTls, setRequireTls] = useState(true);
+  const [autoDnsSetupEnabled, setAutoDnsSetupEnabled] = useState(false);
 
   const queryClient = useQueryClient();
 
@@ -35,11 +36,12 @@ export function SettingsAuditView() {
       setComplaintThresh(cfg.autoSuspendComplaintRatePct);
       setBanner(cfg.maintenanceBanner);
       setRequireTls(cfg.requireTlsForInboundRelay);
+      setAutoDnsSetupEnabled(Boolean(cfg.autoDnsSetupEnabled));
     }
   }, [settingsQuery.data?.current]);
 
   const saveSettings = useMutation({
-    mutationFn: () =>
+    mutationFn: (overrideAutoDns?: boolean) =>
       adminApi.updateSettings({
         sandboxDailyCap: Number(sandboxCap),
         maxAttachmentSizeMb: Number(maxAttachmentMb),
@@ -47,6 +49,7 @@ export function SettingsAuditView() {
         autoSuspendComplaintRatePct: Number(complaintThresh),
         maintenanceBanner: banner,
         requireTlsForInboundRelay: requireTls,
+        autoDnsSetupEnabled: overrideAutoDns !== undefined ? overrideAutoDns : autoDnsSetupEnabled,
       }),
     onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
@@ -69,6 +72,32 @@ export function SettingsAuditView() {
           Versioned platform guardrails (super_admin only) and append-only audit diffs
         </p>
       </div>
+
+      <Card className="p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-[var(--color-text)]">
+                Automatic DNS Provider Setup
+              </h3>
+              <Badge tone={autoDnsSetupEnabled ? 'success' : 'neutral'}>
+                {autoDnsSetupEnabled ? 'Enabled' : 'Disabled'}
+              </Badge>
+            </div>
+            <p className="text-xs text-[var(--color-text-muted)]">
+              When disabled, all Automatic DNS setup options, provider connections, and auto-sync APIs are hidden/blocked across the Developer Console (manual DNS setup remains active).
+            </p>
+          </div>
+          <AppSwitch
+            checked={autoDnsSetupEnabled}
+            onCheckedChange={(next) => {
+              setAutoDnsSetupEnabled(next);
+              saveSettings.mutate(next);
+            }}
+            label={autoDnsSetupEnabled ? 'On for customers' : 'Off for customers'}
+          />
+        </div>
+      </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="p-5 space-y-3">
@@ -127,7 +156,7 @@ export function SettingsAuditView() {
               onCheckedChange={setRequireTls}
               label="Require TLS for Inbound Relay"
             />
-            <Button size="sm" disabled={saveSettings.isPending} onClick={() => saveSettings.mutate()}>
+            <Button size="sm" disabled={saveSettings.isPending} onClick={() => saveSettings.mutate(undefined)}>
               Publish New Version
             </Button>
           </div>

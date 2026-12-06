@@ -398,6 +398,59 @@ describe('Phase 9 Super Admin & Infra Integration (/admin/v1)', () => {
     const setJson = (await setRes.json()) as { setting: { version: number } };
     assert.equal(setJson.setting.version, 2);
 
+    // 7. Automatic DNS Setup feature flag defaults OFF and can be toggled by Super Admin
+    const featOff = await fetch(`${baseUrl}/v1/features`);
+    assert.equal(featOff.status, 200);
+    assert.equal(((await featOff.json()) as { autoDnsSetupEnabled: boolean }).autoDnsSetupEnabled, false);
+
+    const blockedAuto = await fetch(`${baseUrl}/v1/dns-connections`, {
+      headers: { authorization: `Bearer ${custJson.accessToken}` },
+    });
+    assert.equal(blockedAuto.status, 403);
+    assert.equal(((await blockedAuto.json()) as { error: { code: string } }).error.code, 'AUTO_DNS_DISABLED');
+
+    const enableAuto = await fetch(`${baseUrl}/admin/v1/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        sandboxDailyCap: 250,
+        maxAttachmentSizeMb: 20,
+        autoSuspendBounceRatePct: 4.5,
+        autoSuspendComplaintRatePct: 0.15,
+        maintenanceBanner: '',
+        requireTlsForInboundRelay: true,
+        autoDnsSetupEnabled: true,
+      }),
+    });
+    assert.equal(enableAuto.status, 200);
+    const featOn = await fetch(`${baseUrl}/v1/features`);
+    assert.equal(((await featOn.json()) as { autoDnsSetupEnabled: boolean }).autoDnsSetupEnabled, true);
+
+    const allowedAuto = await fetch(`${baseUrl}/v1/dns-connections`, {
+      headers: { authorization: `Bearer ${custJson.accessToken}` },
+    });
+    assert.equal(allowedAuto.status, 200);
+
+    const disableAuto = await fetch(`${baseUrl}/admin/v1/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        sandboxDailyCap: 250,
+        maxAttachmentSizeMb: 20,
+        autoSuspendBounceRatePct: 4.5,
+        autoSuspendComplaintRatePct: 0.15,
+        maintenanceBanner: '',
+        requireTlsForInboundRelay: true,
+        autoDnsSetupEnabled: false,
+      }),
+    });
+    assert.equal(disableAuto.status, 200);
+    assert.equal(
+      ((await (await fetch(`${baseUrl}/v1/features`)).json()) as { autoDnsSetupEnabled: boolean })
+        .autoDnsSetupEnabled,
+      false
+    );
+
     const auditRes = await fetch(`${baseUrl}/admin/v1/audit-logs`, { headers: adminHeaders });
     assert.equal(auditRes.status, 200);
     const auditJson = (await auditRes.json()) as { auditLogs: Array<{ action: string }> };

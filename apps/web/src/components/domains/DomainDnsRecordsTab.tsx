@@ -126,12 +126,14 @@ export function DomainDnsRecordsTab({
   onVerifyRecord,
   verifying,
   verifyingRecordId,
+  autoDnsEnabled = false,
 }: {
   detail: DomainDetailResponse;
   onVerify: () => void;
   onVerifyRecord: (recordId: string) => void;
   verifying: boolean;
   verifyingRecordId: string | null;
+  autoDnsEnabled?: boolean | undefined;
 }) {
   const { domain, diagnostics } = detail;
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -373,7 +375,7 @@ export function DomainDnsRecordsTab({
 
   return (
     <div className="space-y-5">
-      <AutoDnsSyncPanel domain={detail.domain} onDnsUpdated={onVerify} />
+      {autoDnsEnabled ? <AutoDnsSyncPanel domain={detail.domain} onDnsUpdated={onVerify} /> : null}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

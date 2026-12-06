@@ -63,6 +63,7 @@ export interface AppDependencies {
   authStore?: AuthStore;
   domainStore?: DomainStore;
   dnsProviderStore?: DnsProviderStore;
+  isAutoDnsSetupEnabled?: () => boolean;
   dnsAutoApplyEnabled?: boolean;
   dnsServerEnvironment?: 'sandbox' | 'production';
   dnsPublicAppUrl?: string;
@@ -117,11 +118,23 @@ export function createApp(deps: AppDependencies): Express {
   app.use(createHttpMetricsMiddleware(metricsCollector));
   app.use(createHealthRouter(deps.readiness, metricsCollector));
 
+  const resolveAutoDnsEnabled =
+    deps.isAutoDnsSetupEnabled ??
+    (deps.adminStore
+      ? () => Boolean(deps.adminStore!.getCurrentSettings().autoDnsSetupEnabled)
+      : () => true);
+
   app.get('/v1', (_req, res) => {
     res.status(200).json({
       name: 'Mail Infrastructure API',
       version: 'v1',
       status: 'operational',
+    });
+  });
+
+  app.get('/v1/features', (_req, res) => {
+    res.status(200).json({
+      autoDnsSetupEnabled: resolveAutoDnsEnabled(),
     });
   });
 
@@ -144,6 +157,7 @@ export function createApp(deps: AppDependencies): Express {
         dnsProviderStore: deps.dnsProviderStore ?? new InMemoryDnsProviderStore(),
         domainStore: deps.domainStore,
         jwtSecret: deps.jwtSecret,
+        isAutoDnsSetupEnabled: resolveAutoDnsEnabled,
         ...(deps.dnsAdapter ? { dnsAdapter: deps.dnsAdapter } : {}),
         ...(deps.dnsAutoApplyEnabled !== undefined ? { autoApplyEnabled: deps.dnsAutoApplyEnabled } : {}),
         ...(deps.dnsServerEnvironment !== undefined ? { serverEnvironment: deps.dnsServerEnvironment } : {}),

@@ -197,6 +197,7 @@ export interface SystemSettingsItem {
     autoSuspendComplaintRatePct: number;
     maintenanceBanner: string;
     requireTlsForInboundRelay: boolean;
+    autoDnsSetupEnabled?: boolean | undefined;
   };
   updatedBy: string;
   createdAt: string;

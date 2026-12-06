@@ -500,6 +500,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   me: () => apiFetch<{ user: AuthUser }>('/v1/auth/me'),
+  getFeatures: () => apiFetch<{ autoDnsSetupEnabled: boolean }>('/v1/features'),
   logout: () =>
     apiFetch<void>('/v1/auth/logout', {
       method: 'POST',

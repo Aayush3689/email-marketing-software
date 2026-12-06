@@ -94,6 +94,7 @@ export interface DnsProvidersRouterDeps {
   domainStore: DomainStore;
   jwtSecret: string;
   dnsAdapter?: DnsLookupAdapter;
+  isAutoDnsSetupEnabled?: () => boolean;
   autoApplyEnabled?: boolean;
   serverEnvironment?: 'sandbox' | 'production';
   publicAppUrl?: string;
@@ -128,6 +129,7 @@ export function createDnsProvidersRouter(deps: DnsProvidersRouterDeps): Router {
   const auth = requireAuth(deps.jwtSecret);
   const dnsAdapter =
     deps.dnsAdapter ?? createNodeDnsAdapter(Number(process.env.DNS_CHECK_TIMEOUT_MS || 3500));
+  const isAutoDnsEnabled = deps.isAutoDnsSetupEnabled ?? (() => true);
   const autoApplyEnabled = deps.autoApplyEnabled ?? false;
   const serverEnvironment: 'sandbox' | 'production' =
     deps.serverEnvironment ??
@@ -144,17 +146,41 @@ export function createDnsProvidersRouter(deps: DnsProvidersRouterDeps): Router {
   );
   const outboundPublicIp = deps.outboundPublicIp || process.env.DNS_OUTBOUND_PUBLIC_IP?.trim() || null;
 
+  const requireAutoDnsFeatureEnabled = (_req: import('express').Request, _res: import('express').Response, next: import('express').NextFunction): void => {
+    if (!isAutoDnsEnabled()) {
+      next(
+        new AppError(
+          403,
+          'AUTO_DNS_DISABLED',
+          'Automatic DNS provider setup is disabled by the platform administrator. Configure DNS records manually.'
+        )
+      );
+      return;
+    }
+    next();
+  };
+
   // -------------------------------------------------------------------------
   // 1. Centralized Provider Registry & Delegation Helpers
   // -------------------------------------------------------------------------
   router.get('/dns-providers', auth, (_req, res) => {
+    const enabled = isAutoDnsEnabled();
     res.json({
-      providers: getDnsProviderRegistry(),
+      providers: enabled ? getDnsProviderRegistry() : [],
+      autoDnsSetupEnabled: enabled,
       autoApplyEnabled,
       serverEnvironment,
       outboundPublicIp,
     });
   });
+
+  router.use('/dns-providers/route53', requireAutoDnsFeatureEnabled);
+  router.use('/dns-oauth', requireAutoDnsFeatureEnabled);
+  router.use('/dns-connections', requireAutoDnsFeatureEnabled);
+  router.use(
+    /^\/domains\/[^/]+\/dns-(?:detection|binding|plan|apply|operations|drift)(?:\/|$)/,
+    requireAutoDnsFeatureEnabled
+  );
 
   router.get(
     '/dns-providers/route53/delegation-template',

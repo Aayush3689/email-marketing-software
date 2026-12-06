@@ -570,6 +570,21 @@ function LoginScreen({
             {loading ? 'Signing in...' : 'Sign in'}
           </Button>
         </form>
+        <div className="border-t border-[var(--color-border)] pt-3 text-[11px] text-[var(--color-text-muted)]">
+          Need a mailbox address and password? Create one inside the{' '}
+          <a
+            href={
+              typeof window !== 'undefined' &&
+              (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+                ? `${window.location.protocol}//${window.location.hostname}:5173/mailboxes`
+                : 'https://fastconnect.in/mailboxes'
+            }
+            className="font-medium text-[var(--color-brand)] underline"
+          >
+            FastConnect Console → Mailboxes
+          </a>
+          .
+        </div>
       </Card>
     </div>
   );

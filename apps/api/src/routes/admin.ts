@@ -82,6 +82,7 @@ export interface SystemSettingsVersion {
     autoSuspendComplaintRatePct: number;
     maintenanceBanner: string;
     requireTlsForInboundRelay: boolean;
+    autoDnsSetupEnabled?: boolean | undefined;
   };
   updatedBy: string;
   createdAt: string;
@@ -163,6 +164,7 @@ export class AdminControlStore {
         autoSuspendComplaintRatePct: 0.2,
         maintenanceBanner: '',
         requireTlsForInboundRelay: true,
+        autoDnsSetupEnabled: false,
       },
       updatedBy: 'system',
       createdAt: new Date().toISOString(),
@@ -264,6 +266,7 @@ export class AdminControlStore {
           });
         }
       }
+      await this.loadPersistedSettings();
     } catch {
       // Allow booting cleanly if tables have not finished initializing yet
     }
@@ -793,19 +796,96 @@ export class AdminControlStore {
     return [...this.settingsHistory].reverse();
   }
 
+  getCurrentSettings(): SystemSettingsVersion['config'] {
+    const current = this.settingsHistory[this.settingsHistory.length - 1];
+    return (
+      current?.config ?? {
+        sandboxDailyCap: 500,
+        maxAttachmentSizeMb: 25,
+        autoSuspendBounceRatePct: 5,
+        autoSuspendComplaintRatePct: 0.2,
+        maintenanceBanner: '',
+        requireTlsForInboundRelay: true,
+        autoDnsSetupEnabled: false,
+      }
+    );
+  }
+
+  async loadPersistedSettings(): Promise<void> {
+    const pool = this.deps.infra?.pgPool;
+    if (!pool) return;
+    try {
+      const res = await pool.query<{
+        id: string;
+        version: number;
+        config: SystemSettingsVersion['config'];
+        updated_by: string | null;
+        created_at: Date | string;
+      }>(
+        `SELECT id::text, version, config, updated_by::text, created_at
+           FROM system_settings
+          ORDER BY version ASC`
+      );
+      if (res.rows.length > 0) {
+        this.settingsHistory.length = 0;
+        for (const r of res.rows) {
+          this.settingsHistory.push({
+            id: r.id,
+            version: Number(r.version),
+            config: {
+              sandboxDailyCap: Number(r.config.sandboxDailyCap ?? 500),
+              maxAttachmentSizeMb: Number(r.config.maxAttachmentSizeMb ?? 25),
+              autoSuspendBounceRatePct: Number(r.config.autoSuspendBounceRatePct ?? 5),
+              autoSuspendComplaintRatePct: Number(r.config.autoSuspendComplaintRatePct ?? 0.2),
+              maintenanceBanner: String(r.config.maintenanceBanner ?? ''),
+              requireTlsForInboundRelay: Boolean(r.config.requireTlsForInboundRelay ?? true),
+              autoDnsSetupEnabled: Boolean(r.config.autoDnsSetupEnabled ?? false),
+            },
+            updatedBy: r.updated_by ?? 'system',
+            createdAt: new Date(r.created_at).toISOString(),
+          });
+        }
+      }
+    } catch {
+      // Keep default in-memory bootstrap version if DB isn't migrated yet
+    }
+  }
+
   updateSettings(
     config: SystemSettingsVersion['config'],
     actor: { userId: string; ip: string | null }
   ): SystemSettingsVersion {
     const current = this.settingsHistory[this.settingsHistory.length - 1];
+    const mergedConfig: SystemSettingsVersion['config'] = {
+      ...config,
+      autoDnsSetupEnabled:
+        config.autoDnsSetupEnabled !== undefined
+          ? config.autoDnsSetupEnabled
+          : Boolean(current?.config.autoDnsSetupEnabled ?? false),
+    };
     const next: SystemSettingsVersion = {
       id: randomUUID(),
       version: (current?.version ?? 0) + 1,
-      config,
+      config: mergedConfig,
       updatedBy: actor.userId,
       createdAt: new Date().toISOString(),
     };
     this.settingsHistory.push(next);
+
+    const pool = this.deps.infra?.pgPool;
+    if (pool) {
+      const uuidRx = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const actorUuid = uuidRx.test(actor.userId) ? actor.userId : null;
+      void pool
+        .query(
+          `INSERT INTO system_settings (id, version, config, updated_by, created_at)
+           VALUES ($1, $2, $3::jsonb, $4, $5::timestamptz)
+           ON CONFLICT (version) DO NOTHING`,
+          [next.id, next.version, JSON.stringify(next.config), actorUuid, next.createdAt]
+        )
+        .catch(() => undefined);
+    }
+
     this.recordAudit({
       actorUserId: actor.userId,
       actorIp: actor.ip,
@@ -1119,9 +1199,21 @@ export function createAdminRouter(deps: {
         autoSuspendComplaintRatePct: z.number().min(0.01).max(10),
         maintenanceBanner: z.string().max(300),
         requireTlsForInboundRelay: z.boolean(),
+        autoDnsSetupEnabled: z.boolean().optional(),
       })
       .parse(req.body);
-    const version = deps.store.updateSettings(body, actorOf(req));
+    const version = deps.store.updateSettings(
+      {
+        sandboxDailyCap: body.sandboxDailyCap,
+        maxAttachmentSizeMb: body.maxAttachmentSizeMb,
+        autoSuspendBounceRatePct: body.autoSuspendBounceRatePct,
+        autoSuspendComplaintRatePct: body.autoSuspendComplaintRatePct,
+        maintenanceBanner: body.maintenanceBanner,
+        requireTlsForInboundRelay: body.requireTlsForInboundRelay,
+        ...(body.autoDnsSetupEnabled !== undefined ? { autoDnsSetupEnabled: body.autoDnsSetupEnabled } : {}),
+      },
+      actorOf(req)
+    );
     res.json({ setting: version });
   });
 

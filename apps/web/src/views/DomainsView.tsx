@@ -148,6 +148,12 @@ export function DomainsView() {
   const [confirmDomainName, setConfirmDomainName] = useState('');
   const [confirmCleanup, setConfirmCleanup] = useState(false);
 
+  const featuresQuery = useQuery({
+    queryKey: ['platform-features'],
+    queryFn: api.getFeatures,
+  });
+  const autoDnsEnabled = Boolean(featuresQuery.data?.autoDnsSetupEnabled);
+
   const listQuery = useQuery({
     queryKey: ['domains', search.trim(), healthFilter],
     queryFn: () =>
@@ -188,10 +194,18 @@ export function DomainsView() {
     mutationFn: (domainId: string) => api.verifyDomain(domainId, true),
     onSuccess: (res, domainId) => {
       invalidateDomainQueries(domainId);
-      if (res.verified) {
-        toast.success(res.message ?? `${res.domain.domainName} DNS verification passed.`);
+      const sendingIssues =
+        res.domain.sendingEnabled && (res.domain.spfStatus !== 'pass' || res.domain.dkimStatus !== 'pass');
+      const hostingIssues = res.domain.hostingEnabled && res.domain.mxStatus !== 'pass';
+
+      if (res.verified && !sendingIssues && !hostingIssues) {
+        toast.success(`${res.domain.domainName} DNS verification passed.`);
+      } else if (res.verified) {
+        toast.warning(
+          'Ownership verified, but some required DNS records (SPF/DKIM/MX) still failed. Expand the highlighted rows below to inspect.'
+        );
       } else {
-        toast.info(res.message ?? 'DNS check finished. Review highlighted records.');
+        toast.error(res.message ?? 'DNS verification failed. Review highlighted records.');
       }
     },
     onError: (err) => {
@@ -205,9 +219,19 @@ export function DomainsView() {
     onMutate: ({ recordId }) => {
       setVerifyingRecordId(recordId);
     },
-    onSuccess: (_res, { domainId }) => {
+    onSuccess: (res, { domainId }) => {
       invalidateDomainQueries(domainId);
-      toast.success('Record checked against live DNS.');
+      if (res.record.status === 'pass') {
+        toast.success(`${res.record.type} record (${res.record.host}) verified.`);
+      } else if (res.record.status === 'warn') {
+        toast.warning(res.record.remediation || `${res.record.type} record returned a warning.`);
+      } else {
+        toast.error(
+          res.record.remediation ||
+            res.record.error ||
+            `${res.record.type} record (${res.record.host}) verification failed.`
+        );
+      }
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Record check failed');
@@ -651,6 +675,7 @@ export function DomainsView() {
                 }
                 verifying={verifyAllMutation.isPending}
                 verifyingRecordId={verifyingRecordId}
+                autoDnsEnabled={autoDnsEnabled}
               />
             )}
 
@@ -799,6 +824,8 @@ export function DomainsView() {
             setActiveTab('overview');
           }}
           onContinueToSenderIdentities={navigateToSenderIdentities}
+          onContinueToMailboxes={() => navigate('/mailboxes')}
+          autoDnsEnabled={autoDnsEnabled}
         />
       </div>
     );
@@ -820,14 +847,16 @@ export function DomainsView() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setProvidersDialogOpen(true)}
-          >
-            <KeyRound className="mr-1.5 h-3.5 w-3.5" />
-            DNS Providers
-          </Button>
+          {autoDnsEnabled ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setProvidersDialogOpen(true)}
+            >
+              <KeyRound className="mr-1.5 h-3.5 w-3.5" />
+              DNS Providers
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             size="sm"
@@ -979,12 +1008,16 @@ export function DomainsView() {
           setActiveTab('overview');
         }}
         onContinueToSenderIdentities={navigateToSenderIdentities}
+        onContinueToMailboxes={() => navigate('/mailboxes')}
+        autoDnsEnabled={autoDnsEnabled}
       />
 
-      <DnsProviderConnectionsDialog
-        open={providersDialogOpen}
-        onOpenChange={setProvidersDialogOpen}
-      />
+      {autoDnsEnabled ? (
+        <DnsProviderConnectionsDialog
+          open={providersDialogOpen}
+          onOpenChange={setProvidersDialogOpen}
+        />
+      ) : null}
     </div>
   );
 }

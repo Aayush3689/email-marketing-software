@@ -425,13 +425,58 @@ export function createNodeDnsAdapter(
     return [];
   }
 
+  async function queryDohA(fqdn: string): Promise<string[]> {
+    const norm = normalizeDnsHost(fqdn);
+    const urls = [
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(norm)}&type=A`,
+      `https://dns.google/resolve?name=${encodeURIComponent(norm)}&type=A`,
+    ];
+    for (const url of urls) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), Math.min(timeoutMs, 3000));
+        try {
+          const res = await fetch(url, {
+            headers: { Accept: 'application/dns-json' },
+            signal: ctrl.signal,
+          });
+          if (!res.ok) continue;
+          const json = (await res.json()) as {
+            Answer?: Array<{ type?: number; data?: string }>;
+          };
+          const ips = (json.Answer ?? [])
+            .filter((a) => a.type === 1 && typeof a.data === 'string' && net.isIPv4(a.data.trim()))
+            .map((a) => a.data!.trim());
+          if (ips.length > 0) return ips;
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        // Try next DoH endpoint
+      }
+    }
+    return [];
+  }
+
   return {
     resolveTxt: async (fqdn, opts) => {
+      const reserved = isReservedNonPublicHost(fqdn);
+      if (opts?.bypassCache && !reserved) {
+        // Explicit user-triggered checks bypass local/VPC negative & apex TTL caches first.
+        for (const pubIp of ['1.1.1.1', '8.8.8.8']) {
+          const pubRes = await runTxt(getCustomResolver(pubIp), pubIp, fqdn, opts).catch(() => null);
+          if (pubRes && pubRes.records.length > 0) return pubRes;
+        }
+        const dohRecords = await queryDohTxt(fqdn);
+        if (dohRecords.length > 0) {
+          return { records: dohRecords, error: null, errorCode: 'OK', ttl: null, cached: false };
+        }
+      }
+
       const primary = await runTxt(sys, 'sys', fqdn, opts);
-      if (primary.records.length > 0 || isReservedNonPublicHost(fqdn)) return primary;
+      if (primary.records.length > 0 || reserved) return primary;
 
       // Docker/AWS VPC resolvers often negatively cache NXDOMAIN/NODATA up to SOA TTL.
-      // Automatically confirm against public resolvers (1.1.1.1, 8.8.8.8) and DoH over HTTPS.
       for (const pubIp of ['1.1.1.1', '8.8.8.8']) {
         const pubRes = await runTxt(getCustomResolver(pubIp), pubIp, fqdn, opts).catch(() => null);
         if (pubRes && pubRes.records.length > 0) {
@@ -461,6 +506,7 @@ export function createNodeDnsAdapter(
     },
     resolveMx: async (fqdn, opts) => {
       const norm = normalizeDnsHost(fqdn);
+      const reserved = isReservedNonPublicHost(norm);
       const runMx = (resolver: Resolver, label: string) =>
         executeWithRetry<MxRecordValue>(
           `MX:${label}:${norm}`,
@@ -477,8 +523,19 @@ export function createNodeDnsAdapter(
           }
         );
 
+      if (opts?.bypassCache && !reserved) {
+        for (const pubIp of ['1.1.1.1', '8.8.8.8']) {
+          const pubRes = await runMx(getCustomResolver(pubIp), pubIp).catch(() => null);
+          if (pubRes && pubRes.records.length > 0) return pubRes;
+        }
+        const dohMx = await queryDohMx(norm);
+        if (dohMx.length > 0) {
+          return { records: dohMx, error: null, errorCode: 'OK', ttl: null, cached: false };
+        }
+      }
+
       const primary = await runMx(sys, 'sys');
-      if (primary.records.length > 0 || isReservedNonPublicHost(norm)) return primary;
+      if (primary.records.length > 0 || reserved) return primary;
       for (const pubIp of ['1.1.1.1', '8.8.8.8']) {
         const pubRes = await runMx(getCustomResolver(pubIp), pubIp).catch(() => null);
         if (pubRes && pubRes.records.length > 0) return pubRes;
@@ -489,21 +546,46 @@ export function createNodeDnsAdapter(
       }
       return primary;
     },
-    resolve4: (fqdn, opts) => {
+    resolve4: async (fqdn, opts) => {
       const norm = normalizeDnsHost(fqdn);
-      return executeWithRetry<string>(
-        `A:sys:${norm}`,
-        `A ${norm}`,
-        opts?.bypassCache,
-        async () => {
-          const res = await sys.resolve4(norm, { ttl: true });
-          const minTtl = res.reduce((min, r) => (r.ttl < min ? r.ttl : min), Number.MAX_SAFE_INTEGER);
-          return {
-            records: res.map((r) => r.address),
-            ttl: Number.isFinite(minTtl) && minTtl < Number.MAX_SAFE_INTEGER ? minTtl : null,
-          };
+      const reserved = isReservedNonPublicHost(norm);
+      const runA = (resolver: Resolver, label: string) =>
+        executeWithRetry<string>(
+          `A:${label}:${norm}`,
+          `A ${norm}`,
+          opts?.bypassCache,
+          async () => {
+            const res = await resolver.resolve4(norm, { ttl: true });
+            const minTtl = res.reduce((min, r) => (r.ttl < min ? r.ttl : min), Number.MAX_SAFE_INTEGER);
+            return {
+              records: res.map((r) => r.address),
+              ttl: Number.isFinite(minTtl) && minTtl < Number.MAX_SAFE_INTEGER ? minTtl : null,
+            };
+          }
+        );
+
+      if (opts?.bypassCache && !reserved) {
+        for (const pubIp of ['1.1.1.1', '8.8.8.8']) {
+          const pubRes = await runA(getCustomResolver(pubIp), pubIp).catch(() => null);
+          if (pubRes && pubRes.records.length > 0) return pubRes;
         }
-      );
+        const dohA = await queryDohA(norm);
+        if (dohA.length > 0) {
+          return { records: dohA, error: null, errorCode: 'OK', ttl: null, cached: false };
+        }
+      }
+
+      const primary = await runA(sys, 'sys');
+      if (primary.records.length > 0 || reserved) return primary;
+      for (const pubIp of ['1.1.1.1', '8.8.8.8']) {
+        const pubRes = await runA(getCustomResolver(pubIp), pubIp).catch(() => null);
+        if (pubRes && pubRes.records.length > 0) return pubRes;
+      }
+      const dohA = await queryDohA(norm);
+      if (dohA.length > 0) {
+        return { records: dohA, error: null, errorCode: 'OK', ttl: null, cached: false };
+      }
+      return primary;
     },
     resolve6: (fqdn, opts) => {
       const norm = normalizeDnsHost(fqdn);
