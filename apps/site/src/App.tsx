@@ -2,8 +2,7 @@ import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { SiteLayout } from './components/SiteLayout.js';
 import { getLoginUrl, getRegisterUrl } from './config/siteConfig.js';
-
-const HomePage = lazy(() => import('./pages/HomePage.js').then((m) => ({ default: m.HomePage })));
+import { HomePage } from './pages/HomePage.js';
 const PricingPage = lazy(() =>
   import('./pages/PricingPage.js').then((m) => ({ default: m.PricingPage }))
 );

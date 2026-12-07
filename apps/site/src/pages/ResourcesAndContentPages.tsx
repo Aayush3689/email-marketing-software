@@ -32,19 +32,19 @@ export function ResourcesHubPage({
         }
       />
 
-      <section className="bg-obsidian-grid border-b border-white/10 py-14 text-white md:py-18">
+      <section className="border-b border-[#E7E1D3] bg-[#F4EFE2] py-14 md:py-18">
         <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
-          <div className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-emerald-400">
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#0E6B53]">
             <BookOpen className="h-3.5 w-3.5" /> Resources
           </div>
-          <h1 className="mt-2 text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+          <h1 className="mt-2 font-display text-3xl font-extrabold tracking-tight text-[#1E2220] sm:text-4xl">
             {headings.title}
           </h1>
-          <p className="mt-3 text-base text-slate-300">{headings.desc}</p>
+          <p className="mt-3 text-base text-[#3F4743]">{headings.desc}</p>
         </div>
       </section>
 
-      <section className="bg-paper-grid py-12">
+      <section className="bg-[#FAF8F4] py-12">
         <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 space-y-6">
         {section === 'deliverability' && (
           <div className="grid gap-5 md:grid-cols-2">
@@ -197,25 +197,25 @@ export function SystemStatusPage() {
         description="Live operational connectivity check against FastConnect /healthz and /readyz endpoints."
         canonicalPath="/status"
       />
-      <section className="bg-obsidian-grid border-b border-white/10 py-14 text-white">
+      <section className="border-b border-[#E7E1D3] bg-[#F4EFE2] py-14">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           <div>
-            <div className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-emerald-400">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#0E6B53]">
               <Activity className="h-3.5 w-3.5" /> Live System Probe
             </div>
-            <h1 className="mt-2 text-3xl font-extrabold text-white">System Status</h1>
+            <h1 className="mt-2 font-display text-3xl font-extrabold text-[#1E2220]">System Status</h1>
           </div>
           <button
             type="button"
             onClick={() => void runProbe()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/5 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#DCD6C8] bg-white px-3.5 py-2 text-xs font-semibold text-[#1E2220] hover:bg-[#FAF8F4] cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Re-check Now
           </button>
         </div>
       </section>
 
-      <section className="bg-paper-grid py-12">
+      <section className="bg-[#FAF8F4] py-12">
         <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 space-y-6">
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="rounded-xl border border-[#111816]/12 bg-white p-5">
@@ -280,14 +280,14 @@ export function CompanyPage({ page }: { page: 'about' | 'contact' }) {
         }
         canonicalPath={`/company/${page}`}
       />
-      <section className="bg-obsidian-grid border-b border-white/10 py-14 text-white">
+      <section className="border-b border-[#E7E1D3] bg-[#F4EFE2] py-14">
         <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
-          <h1 className="text-3xl font-extrabold text-white sm:text-4xl">
+          <h1 className="font-display text-3xl font-extrabold text-[#1E2220] sm:text-4xl">
             {page === 'about' ? 'About FastConnect' : 'Contact FastConnect'}
           </h1>
         </div>
       </section>
-      <section className="bg-paper-grid py-12">
+      <section className="bg-[#FAF8F4] py-12">
         <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 space-y-6">
         {page === 'about' ? (
           <div className="space-y-4 rounded-2xl border border-[#111816]/12 bg-white p-8 text-sm leading-relaxed text-[#4A5551]">
@@ -372,15 +372,15 @@ export function LegalPage({ doc }: { doc: keyof typeof LEGAL_DOCS }) {
         description={`FastConnect ${content.title} governing platform use, security and data handling.`}
         canonicalPath={`/legal/${doc}`}
       />
-      <section className="bg-obsidian-grid border-b border-white/10 py-14 text-white">
+      <section className="border-b border-[#E7E1D3] bg-[#F4EFE2] py-14">
         <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 space-y-2">
-          <div className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-emerald-400">
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#0E6B53]">
             <Shield className="h-3.5 w-3.5" /> Legal &amp; Compliance
           </div>
-          <h1 className="text-3xl font-extrabold text-white">{content.title}</h1>
+          <h1 className="font-display text-3xl font-extrabold text-[#1E2220]">{content.title}</h1>
         </div>
       </section>
-      <section className="bg-paper-grid py-12">
+      <section className="bg-[#FAF8F4] py-12">
         <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
           <div className="space-y-4 rounded-2xl border border-[#111816]/12 bg-white p-8 text-sm leading-relaxed text-[#4A5551]">
             {content.body.map((para) => (

@@ -1,6 +1,6 @@
 import { ArrowRight, Building2, Code2, Server, Users } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { Reveal, SectionEyebrow } from '../components/MotionPrimitives.js';
+import { Reveal } from '../components/MotionPrimitives.js';
 import { SeoHead } from '../components/SeoHead.js';
 import { getRegisterUrl } from '../config/siteConfig.js';
 
@@ -72,39 +72,38 @@ export function SolutionsPage() {
         canonicalPath="/solutions"
       />
 
-      <section className="bg-obsidian-grid border-b border-white/10 py-16 text-white md:py-20">
+      <section className="border-b border-[#E7E1D3] bg-[#F4EFE2] py-16 md:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <Reveal className="max-w-3xl space-y-4">
-            <SectionEyebrow code="SOLUTIONS" label="Use Cases & Workloads" dark />
-            <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-5xl">
-              Built for teams shipping reliable email across apps and audiences.
+          <div className="max-w-3xl space-y-4">
+            <h1 className="font-display text-3xl font-extrabold tracking-tight text-[#1E2220] sm:text-5xl">
+              Built for teams shipping reliable email across apps and audiences
             </h1>
-            <p className="text-base leading-relaxed text-slate-300">
+            <p className="text-base leading-relaxed text-[#3F4743]">
               Whether your primary workload is application-triggered REST emails, legacy framework SMTP relay, or structured lifecycle marketing, FastConnect unifies delivery and telemetry cleanly.
             </p>
-          </Reveal>
+          </div>
         </div>
       </section>
 
-      <section className="bg-paper-grid py-16">
+      <section className="bg-[#FAF8F4] py-16">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="grid gap-6 md:grid-cols-2">
             {SOLUTIONS.map((sol, idx) => {
               const Icon = sol.icon;
               return (
-                <Reveal key={sol.title} delayMs={(idx % 2) * 80}>
-                  <div className="flex h-full flex-col justify-between rounded-2xl border border-[#111816]/12 bg-white p-7 shadow-xs transition-all hover:-translate-y-0.5 hover:border-[#0D5C4B]/40 hover:shadow-md">
+                <Reveal key={sol.title} delayMs={(idx % 2) * 70}>
+                  <div className="flex h-full flex-col justify-between rounded-2xl border border-[#E5E0D5] bg-white p-7 shadow-xs transition-all hover:-translate-y-0.5 hover:border-[#0E6B53]/40 hover:shadow-md">
                     <div>
-                      <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#0D5C4B]/15 bg-[#E4F3ED] text-[#0D5C4B]">
+                      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#E4F3ED] text-[#0E6B53]">
                         <Icon className="h-5 w-5" />
                       </div>
-                      <h2 className="mt-5 text-xl font-bold text-[#111816]">{sol.title}</h2>
-                      <p className="mt-2 text-sm leading-relaxed text-[#4A5551]">{sol.summary}</p>
-                      <ul className="mt-5 space-y-2 text-xs text-[#4A5551]">
+                      <h2 className="mt-5 text-xl font-bold text-[#1E2220]">{sol.title}</h2>
+                      <p className="mt-2 text-sm leading-relaxed text-[#4A524D]">{sol.summary}</p>
+                      <ul className="mt-5 space-y-2 text-xs text-[#4A524D]">
                         {sol.points.map((pt) => (
                           <li
                             key={pt}
-                            className="rounded-lg border border-[#111816]/8 bg-[#FAF8F4] px-3 py-2"
+                            className="rounded-lg border border-[#EFEAE0] bg-[#FAF8F4] px-3 py-2"
                           >
                             {pt}
                           </li>
@@ -112,16 +111,16 @@ export function SolutionsPage() {
                       </ul>
                     </div>
 
-                    <div className="mt-6 flex items-center justify-between border-t border-[#111816]/10 pt-4 text-xs">
+                    <div className="mt-6 flex items-center justify-between border-t border-[#EFEAE0] pt-4 text-xs">
                       <Link
                         to={sol.ctaTo}
-                        className="inline-flex items-center gap-1 font-semibold text-[#0D5C4B] hover:text-[#094437]"
+                        className="inline-flex items-center gap-1 font-semibold text-[#0E6B53] hover:underline"
                       >
                         {sol.ctaLabel} <ArrowRight className="h-3.5 w-3.5" />
                       </Link>
                       <a
                         href={getRegisterUrl()}
-                        className="font-medium text-[#5C6662] hover:text-[#111816]"
+                        className="font-medium text-[#5C6460] hover:text-[#1E2220]"
                       >
                         Create workspace →
                       </a>

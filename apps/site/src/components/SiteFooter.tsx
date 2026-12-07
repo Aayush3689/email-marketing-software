@@ -6,50 +6,47 @@ export function SiteFooter() {
   const year = new Date().getFullYear();
 
   return (
-    <footer className="relative overflow-hidden border-t border-white/10 bg-[#090D0C] text-slate-300">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-emerald-400/50 to-transparent"
-      />
-      <div
-        aria-hidden="true"
-        className="bg-dot-matrix pointer-events-none absolute right-0 top-0 h-64 w-96 opacity-25"
-      />
-
-      <div className="relative mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8 lg:py-20">
-        <div className="grid gap-12 lg:grid-cols-[280px_1fr]">
-          <div className="space-y-5">
+    <footer className="border-t border-[#E5DFD3] bg-[#F3EFE6] text-[#4A524D]">
+      <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8 lg:py-18">
+        <div className="grid gap-10 lg:grid-cols-[260px_1fr]">
+          <div className="space-y-4">
             <Link to="/" aria-label="FastConnect Home">
-              <BrandLogo dark />
+              <BrandLogo />
             </Link>
-            <p className="text-sm leading-relaxed text-slate-400">
-              Email infrastructure, transactional API, authenticated SMTP relay, domain authentication, and marketing automation on one unified architecture.
+            <p className="text-sm leading-relaxed text-[#57605B]">
+              Email infrastructure, transactional API, authenticated SMTP relay, domain authentication, and marketing automation on one reliable platform.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
               <a
                 href={getRegisterUrl()}
-                className="inline-flex items-center rounded-md bg-[#2DD4A0] px-3.5 py-1.5 font-semibold text-[#06130F] transition-colors hover:bg-[#49E3B3]"
+                className="rounded-md bg-[#0E6B53] px-3.5 py-2 font-semibold text-white transition-colors hover:bg-[#0A5340]"
               >
                 Create workspace
               </a>
               <a
                 href={getLoginUrl()}
-                className="font-medium text-slate-300 transition-colors hover:text-white"
+                className="font-semibold text-[#1E2220] transition-colors hover:text-[#0E6B53]"
               >
                 Sign in to App →
               </a>
             </div>
-            <div className="space-y-1 border-t border-white/10 pt-4 font-mono text-[11px] text-slate-400">
-              <div>Console: <span className="text-emerald-300">app.fastconnect.in</span></div>
-              <div>REST API: <span className="text-emerald-300">api.fastconnect.in</span></div>
-              <div>SMTP Relay: <span className="text-emerald-300">{SITE_META.smtpHost}</span></div>
+            <div className="space-y-1 border-t border-[#E2DDD0] pt-4 text-xs text-[#57605B]">
+              <div>
+                App: <span className="font-mono text-[#1E2220]">app.fastconnect.in</span>
+              </div>
+              <div>
+                API: <span className="font-mono text-[#1E2220]">api.fastconnect.in</span>
+              </div>
+              <div>
+                SMTP: <span className="font-mono text-[#1E2220]">{SITE_META.smtpHost}</span>
+              </div>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-8 sm:grid-cols-3 lg:grid-cols-5">
             {FOOTER_COLUMNS.map((col) => (
               <div key={col.heading}>
-                <h3 className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-emerald-400">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[#0E6B53]">
                   {col.heading}
                 </h3>
                 <ul className="mt-4 space-y-2.5 text-sm">
@@ -57,7 +54,7 @@ export function SiteFooter() {
                     <li key={item.to}>
                       <Link
                         to={item.to}
-                        className="text-slate-400 transition-colors hover:text-white"
+                        className="text-[#4A524D] transition-colors hover:text-[#1E2220]"
                       >
                         {item.label}
                       </Link>
@@ -69,16 +66,20 @@ export function SiteFooter() {
           </div>
         </div>
 
-        <div className="mt-14 flex flex-col items-start justify-between gap-4 border-t border-white/10 pt-8 text-xs text-slate-500 sm:flex-row sm:items-center">
+        <div className="mt-12 flex flex-col items-start justify-between gap-4 border-t border-[#E2DDD0] pt-8 text-xs text-[#57605B] sm:flex-row sm:items-center">
           <p>© {year} FastConnect. All rights reserved.</p>
           <div className="flex flex-wrap items-center gap-6">
-            <a href={SITE_META.mailOrigin} className="transition-colors hover:text-slate-200">
+            <a href={SITE_META.mailOrigin} className="transition-colors hover:text-[#1E2220]">
               Webmail
             </a>
-            <Link to="/status" className="transition-colors hover:text-slate-200">
+            <Link
+              to="/status"
+              className="inline-flex items-center gap-1.5 transition-colors hover:text-[#1E2220]"
+            >
+              <span className="h-2 w-2 rounded-full bg-emerald-600" aria-hidden="true" />
               System Status
             </Link>
-            <Link to="/company/contact" className="transition-colors hover:text-slate-200">
+            <Link to="/company/contact" className="transition-colors hover:text-[#1E2220]">
               {SITE_META.contactEmail}
             </Link>
           </div>
