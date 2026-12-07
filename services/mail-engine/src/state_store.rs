@@ -338,12 +338,15 @@ impl CredentialStore for PgCredentialStore {
             .fetch_optional(pool)
             .await
             {
-                let patterns: Vec<String> = row.try_get("allowed_sender_patterns").unwrap_or_default();
+                let patterns: Vec<String> =
+                    row.try_get("allowed_sender_patterns").unwrap_or_default();
                 let is_revoked: bool = row.try_get("is_revoked").unwrap_or(true);
                 let is_expired: bool = row.try_get("is_expired").unwrap_or(false);
                 let max_rate: i32 = row.try_get("max_rate_per_min").unwrap_or(300);
                 return Some(CredentialRecord {
-                    username: row.try_get("username").unwrap_or_else(|_| username.to_string()),
+                    username: row
+                        .try_get("username")
+                        .unwrap_or_else(|_| username.to_string()),
                     password_hash: row.try_get("password_hash").unwrap_or_default(),
                     allowed_sender_patterns: patterns,
                     is_revoked,
@@ -368,12 +371,11 @@ impl CredentialStore for PgCredentialStore {
             return;
         };
         if success {
-            let _ = sqlx::query(
-                "UPDATE smtp_credentials SET last_used_at = NOW() WHERE username = $1",
-            )
-            .bind(username)
-            .execute(pool)
-            .await;
+            let _ =
+                sqlx::query("UPDATE smtp_credentials SET last_used_at = NOW() WHERE username = $1")
+                    .bind(username)
+                    .execute(pool)
+                    .await;
         } else {
             let _ = sqlx::query(
                 "UPDATE smtp_credentials SET failed_auth_count = failed_auth_count + 1, last_auth_failure_at = NOW() WHERE username = $1",
@@ -401,8 +403,8 @@ impl CredentialStore for PgCredentialStore {
                 )
                 .bind(org_uuid)
                 .bind(cred_uuid)
-                .bind(if success { 1_i64 } else { 0_i64 })
-                .bind(if success { 0_i64 } else { 1_i64 })
+                .bind(i64::from(success))
+                .bind(i64::from(!success))
                 .execute(pool)
                 .await;
             }
@@ -433,7 +435,7 @@ impl CredentialStore for PgCredentialStore {
                 )
                 .bind(org_uuid)
                 .bind(cred_uuid)
-                .bind(if rate_limited { 1_i64 } else { 0_i64 })
+                .bind(i64::from(rate_limited))
                 .execute(pool)
                 .await;
             }

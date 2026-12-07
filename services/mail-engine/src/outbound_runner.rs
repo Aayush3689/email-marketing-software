@@ -170,6 +170,18 @@ impl<S: MessageStore + 'static> MessageSink for PipelineMessageSink<S> {
     }
 }
 
+struct SubmissionMetadata<'a> {
+    auth_username: &'a str,
+    sender_domain: &'a str,
+    msg_uuid: Uuid,
+    envelope_from: &'a str,
+    header_from: &'a str,
+    subject: &'a str,
+    msg_id_header: &'a str,
+    storage_key: &'a str,
+    raw_mime_len: usize,
+}
+
 impl<S: MessageStore + 'static> PipelineMessageSink<S> {
     async fn handle_mx_ingress(
         &self,
@@ -238,6 +250,315 @@ impl<S: MessageStore + 'static> PipelineMessageSink<S> {
         Ok(SmtpResponse::ok(format!("2.0.0 Queued {msg_id}")))
     }
 
+    async fn persist_submission_pg(
+        pool: &PgPool,
+        meta: &SubmissionMetadata<'_>,
+        recipient_pairs: &mut Vec<(String, String)>,
+    ) -> std::result::Result<(String, Option<String>, String), SmtpResponse> {
+        let mut tx = pool.begin().await.map_err(|err| {
+            error!(error = %err, "Failed opening DB transaction for SMTP submission");
+            SmtpResponse::service_unavailable("Temporary database failure")
+        })?;
+
+        let cred_row = sqlx::query(
+            r"SELECT c.id AS cred_id, c.organization_id AS org_id, c.revoked_at, c.expires_at,
+                     o.status AS org_status, o.daily_send_limit, o.monthly_send_limit,
+                     (SELECT COUNT(*)::int FROM message_recipients mr WHERE mr.organization_id = c.organization_id AND mr.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')) AS sent_today,
+                     (SELECT COUNT(*)::int FROM message_recipients mr WHERE mr.organization_id = c.organization_id AND mr.created_at >= date_trunc('month', NOW() AT TIME ZONE 'UTC')) AS sent_month
+                FROM smtp_credentials c
+                JOIN organizations o ON o.id = c.organization_id
+               WHERE c.username = $1
+               LIMIT 1",
+        )
+        .bind(meta.auth_username)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| SmtpResponse::service_unavailable("Temporary database failure"))?;
+
+        let Some(crow) = cred_row else {
+            tx.rollback().await.ok();
+            return Ok((
+                meta.auth_username.to_string(),
+                None,
+                meta.envelope_from.to_string(),
+            ));
+        };
+
+        let (cred_uuid, org_uuid, dom_uuid, effective_env_from) = Self::check_submission_policy_pg(
+            &mut tx,
+            &crow,
+            meta.sender_domain,
+            meta.envelope_from,
+            recipient_pairs,
+        )
+        .await?;
+
+        Self::insert_submission_rows_pg(
+            &mut tx,
+            meta,
+            org_uuid,
+            dom_uuid,
+            cred_uuid,
+            &effective_env_from,
+            recipient_pairs,
+        )
+        .await?;
+
+        tx.commit()
+            .await
+            .map_err(|_| SmtpResponse::service_unavailable("Transaction commit failed"))?;
+
+        Ok((
+            org_uuid.to_string(),
+            Some(dom_uuid.to_string()),
+            effective_env_from,
+        ))
+    }
+
+    async fn check_submission_policy_pg(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        crow: &sqlx::postgres::PgRow,
+        sender_domain: &str,
+        envelope_from: &str,
+        recipient_pairs: &mut Vec<(String, String)>,
+    ) -> std::result::Result<(Uuid, Uuid, Uuid, String), SmtpResponse> {
+        let cred_uuid: Uuid = crow
+            .try_get("cred_id")
+            .map_err(|_| SmtpResponse::service_unavailable("Credential lookup error"))?;
+        let org_uuid: Uuid = crow
+            .try_get("org_id")
+            .map_err(|_| SmtpResponse::service_unavailable("Org lookup error"))?;
+        let org_status: String = crow.try_get("org_status").unwrap_or_default();
+        let revoked_at: Option<chrono::DateTime<chrono::Utc>> =
+            crow.try_get("revoked_at").ok().flatten();
+        let expires_at: Option<chrono::DateTime<chrono::Utc>> =
+            crow.try_get("expires_at").ok().flatten();
+
+        if revoked_at.is_some()
+            || expires_at.is_some_and(|exp| exp <= chrono::Utc::now())
+            || org_status == "suspended"
+        {
+            return Err(SmtpResponse::single(
+                535,
+                Some("5.7.8"),
+                "SMTP credential is revoked, expired, or organization suspended",
+            ));
+        }
+
+        let dom_row = sqlx::query(
+            r"SELECT id, ownership_verified_at, sending_enabled, is_suspended,
+                     custom_return_path_domain::text AS custom_return_path,
+                     daily_send_limit AS domain_daily_limit,
+                     (SELECT COUNT(*)::int FROM message_recipients mr JOIN messages msg ON msg.id = mr.message_id WHERE msg.domain_id = domains.id AND mr.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')) AS domain_sent_today
+                FROM domains
+               WHERE organization_id = $1 AND LOWER(domain_name::text) = $2
+               LIMIT 1",
+        )
+        .bind(org_uuid)
+        .bind(sender_domain)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| SmtpResponse::service_unavailable("Temporary domain lookup failure"))?;
+
+        let Some(drow) = dom_row else {
+            return Err(SmtpResponse::single(
+                550,
+                Some("5.7.1"),
+                "Sender domain is not registered under your organization",
+            ));
+        };
+        let verified_at: Option<chrono::DateTime<chrono::Utc>> =
+            drow.try_get("ownership_verified_at").ok().flatten();
+        let sending_enabled: bool = drow.try_get("sending_enabled").unwrap_or(false);
+        let is_suspended: bool = drow.try_get("is_suspended").unwrap_or(false);
+        if verified_at.is_none() || !sending_enabled || is_suspended {
+            return Err(SmtpResponse::single(
+                550,
+                Some("5.7.1"),
+                "Sender domain is unverified, disabled, or suspended",
+            ));
+        }
+
+        let dom_uuid: Uuid = drow
+            .try_get("id")
+            .map_err(|_| SmtpResponse::service_unavailable("Domain lookup error"))?;
+        let mut effective_env_from = envelope_from.to_string();
+        if let Ok(Some(ret_dom)) = drow.try_get::<Option<String>, _>("custom_return_path") {
+            if !ret_dom.trim().is_empty() {
+                effective_env_from = format!("bounces+{dom_uuid}@{ret_dom}");
+            }
+        }
+
+        Self::filter_suppressed_recipients_pg(tx, org_uuid, recipient_pairs).await?;
+        Self::enforce_submission_quotas(crow, &drow, recipient_pairs.len())?;
+
+        Ok((cred_uuid, org_uuid, dom_uuid, effective_env_from))
+    }
+
+    async fn filter_suppressed_recipients_pg(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        org_uuid: Uuid,
+        recipient_pairs: &mut Vec<(String, String)>,
+    ) -> std::result::Result<(), SmtpResponse> {
+        let mut filtered_pairs = Vec::with_capacity(recipient_pairs.len());
+        for (rcpt_id_str, rcpt_addr) in recipient_pairs.iter() {
+            let is_suppressed = sqlx::query(
+                r"SELECT 1 FROM suppression_entries
+                   WHERE (organization_id = $1 OR organization_id IS NULL)
+                     AND LOWER(email::text) = $2
+                   LIMIT 1",
+            )
+            .bind(org_uuid)
+            .bind(rcpt_addr)
+            .fetch_optional(&mut **tx)
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+            if !is_suppressed {
+                filtered_pairs.push((rcpt_id_str.clone(), rcpt_addr.clone()));
+            }
+        }
+        if filtered_pairs.is_empty() {
+            return Err(SmtpResponse::single(
+                550,
+                Some("5.1.1"),
+                "All recipients are on the suppression list",
+            ));
+        }
+        *recipient_pairs = filtered_pairs;
+        Ok(())
+    }
+
+    fn enforce_submission_quotas(
+        crow: &sqlx::postgres::PgRow,
+        drow: &sqlx::postgres::PgRow,
+        rcpt_count: usize,
+    ) -> std::result::Result<(), SmtpResponse> {
+        let rcpt_count_i32 = i32::try_from(rcpt_count).unwrap_or(i32::MAX);
+        let daily_limit: i32 = crow.try_get("daily_send_limit").unwrap_or(0);
+        let sent_today: i32 = crow.try_get("sent_today").unwrap_or(0);
+        if daily_limit > 0 && sent_today.saturating_add(rcpt_count_i32) > daily_limit {
+            return Err(SmtpResponse::single(
+                452,
+                Some("4.7.1"),
+                "Organization daily sending quota exceeded",
+            ));
+        }
+        let monthly_limit: i32 = crow.try_get("monthly_send_limit").unwrap_or(0);
+        let sent_month: i32 = crow.try_get("sent_month").unwrap_or(0);
+        if monthly_limit > 0 && sent_month.saturating_add(rcpt_count_i32) > monthly_limit {
+            return Err(SmtpResponse::single(
+                452,
+                Some("4.7.1"),
+                "Organization monthly sending quota exceeded",
+            ));
+        }
+        if let Ok(Some(dom_limit)) = drow.try_get::<Option<i32>, _>("domain_daily_limit") {
+            let dom_sent: i32 = drow.try_get("domain_sent_today").unwrap_or(0);
+            if dom_limit >= 0 && dom_sent.saturating_add(rcpt_count_i32) > dom_limit {
+                return Err(SmtpResponse::single(
+                    452,
+                    Some("4.7.1"),
+                    "Domain daily sending limit exceeded",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn insert_submission_rows_pg(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        meta: &SubmissionMetadata<'_>,
+        org_uuid: Uuid,
+        dom_uuid: Uuid,
+        cred_uuid: Uuid,
+        effective_env_from: &str,
+        recipient_pairs: &[(String, String)],
+    ) -> std::result::Result<(), SmtpResponse> {
+        let size_bytes = i32::try_from(meta.raw_mime_len).unwrap_or(i32::MAX);
+        sqlx::query(
+            r"INSERT INTO messages (
+                id, organization_id, domain_id, source_type, direction,
+                smtp_credential_id, envelope_from, header_from, subject,
+                message_id_header, body_storage_key, size_bytes, state
+              ) VALUES ($1, $2, $3, 'smtp', 'outbound', $4, $5::citext, $6, $7, $8, $9, $10, 'queued')",
+        )
+        .bind(meta.msg_uuid)
+        .bind(org_uuid)
+        .bind(dom_uuid)
+        .bind(cred_uuid)
+        .bind(effective_env_from)
+        .bind(meta.header_from)
+        .bind(meta.subject)
+        .bind(meta.msg_id_header)
+        .bind(meta.storage_key)
+        .bind(size_bytes)
+        .execute(&mut **tx)
+        .await
+        .map_err(|err| {
+            error!(error = %err, "Failed inserting SMTP submitted message");
+            SmtpResponse::service_unavailable("Temporary storage persistence failure")
+        })?;
+
+        for (rcpt_id_str, rcpt_addr) in recipient_pairs {
+            let rcpt_uuid = Uuid::parse_str(rcpt_id_str).unwrap_or_else(|_| Uuid::now_v7());
+            let rcpt_domain = rcpt_addr.rsplit_once('@').map_or("unknown", |(_, d)| d);
+            sqlx::query(
+                r"INSERT INTO message_recipients (
+                    id, message_id, organization_id, recipient_email, recipient_domain, recipient_type, state
+                  ) VALUES ($1, $2, $3, $4, $5, 'to', 'queued')",
+            )
+            .bind(rcpt_uuid)
+            .bind(meta.msg_uuid)
+            .bind(org_uuid)
+            .bind(rcpt_addr)
+            .bind(rcpt_domain)
+            .execute(&mut **tx)
+            .await
+            .map_err(|_| SmtpResponse::service_unavailable("Recipient persistence failed"))?;
+
+            sqlx::query(
+                r"INSERT INTO email_events (id, organization_id, domain_id, message_id, message_recipient_id, event_type, metadata)
+                  VALUES ($1, $2, $3, $4, $5, 'accepted', $6)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(org_uuid)
+            .bind(dom_uuid)
+            .bind(meta.msg_uuid)
+            .bind(rcpt_uuid)
+            .bind(serde_json::json!({
+                "recipientEmail": rcpt_addr,
+                "domain": meta.sender_domain,
+                "sourceType": "smtp",
+                "smtpCredentialId": cred_uuid.to_string(),
+                "detail": "Accepted by FastConnect SMTP submission (587/465)",
+            }))
+            .execute(&mut **tx)
+            .await
+            .map_err(|_| SmtpResponse::service_unavailable("Event persistence failed"))?;
+        }
+
+        let rcpt_i64 = i64::try_from(recipient_pairs.len()).unwrap_or(1);
+        let _ = sqlx::query(
+            r"INSERT INTO credential_usage_buckets (
+                organization_id, credential_type, credential_id, bucket_hour,
+                messages_accepted, emails_submitted
+              ) VALUES ($1, 'smtp', $2, date_trunc('hour', NOW()), $3, $3)
+              ON CONFLICT (organization_id, credential_type, credential_id, bucket_hour)
+              DO UPDATE SET
+                messages_accepted = credential_usage_buckets.messages_accepted + $3,
+                emails_submitted = credential_usage_buckets.emails_submitted + $3",
+        )
+        .bind(org_uuid)
+        .bind(cred_uuid)
+        .bind(rcpt_i64)
+        .execute(&mut **tx)
+        .await;
+
+        Ok(())
+    }
+
     async fn handle_submission(
         &self,
         ctx: &SessionContext,
@@ -256,8 +577,8 @@ impl<S: MessageStore + 'static> PipelineMessageSink<S> {
             .map_or("localhost", |(_, d)| d)
             .to_ascii_lowercase();
         let subject = extract_mime_header(raw_mime, "subject").unwrap_or_default();
-        let header_from = extract_mime_header(raw_mime, "from")
-            .unwrap_or_else(|| envelope_from.to_string());
+        let header_from =
+            extract_mime_header(raw_mime, "from").unwrap_or_else(|| envelope_from.to_string());
         let msg_uuid = Uuid::now_v7();
         let msg_id_header = extract_mime_header(raw_mime, "message-id")
             .unwrap_or_else(|| format!("<{msg_uuid}@{sender_domain}>"));
@@ -280,244 +601,22 @@ impl<S: MessageStore + 'static> PipelineMessageSink<S> {
             })?;
 
         if let Some(pool) = &self.pg_pool {
-            let mut tx = pool.begin().await.map_err(|err| {
-                error!(error = %err, "Failed opening DB transaction for SMTP submission");
-                SmtpResponse::service_unavailable("Temporary database failure")
-            })?;
-
-            let cred_row = sqlx::query(
-                r"SELECT c.id AS cred_id, c.organization_id AS org_id, c.revoked_at, c.expires_at,
-                         o.status AS org_status, o.daily_send_limit, o.monthly_send_limit,
-                         (SELECT COUNT(*)::int FROM message_recipients mr WHERE mr.organization_id = c.organization_id AND mr.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')) AS sent_today,
-                         (SELECT COUNT(*)::int FROM message_recipients mr WHERE mr.organization_id = c.organization_id AND mr.created_at >= date_trunc('month', NOW() AT TIME ZONE 'UTC')) AS sent_month
-                    FROM smtp_credentials c
-                    JOIN organizations o ON o.id = c.organization_id
-                   WHERE c.username = $1
-                   LIMIT 1",
-            )
-            .bind(auth_username)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|_| SmtpResponse::service_unavailable("Temporary database failure"))?;
-
-            if let Some(crow) = cred_row {
-                let cred_uuid: Uuid = crow
-                    .try_get("cred_id")
-                    .map_err(|_| SmtpResponse::service_unavailable("Credential lookup error"))?;
-                let org_uuid: Uuid = crow
-                    .try_get("org_id")
-                    .map_err(|_| SmtpResponse::service_unavailable("Org lookup error"))?;
-                let org_status: String = crow.try_get("org_status").unwrap_or_default();
-                let revoked_at: Option<chrono::DateTime<chrono::Utc>> =
-                    crow.try_get("revoked_at").ok().flatten();
-                let expires_at: Option<chrono::DateTime<chrono::Utc>> =
-                    crow.try_get("expires_at").ok().flatten();
-
-                if revoked_at.is_some()
-                    || expires_at.is_some_and(|exp| exp <= chrono::Utc::now())
-                    || org_status == "suspended"
-                {
-                    return Err(SmtpResponse::single(
-                        535,
-                        Some("5.7.8"),
-                        "SMTP credential is revoked, expired, or organization suspended",
-                    ));
-                }
-
-                let dom_row = sqlx::query(
-                    r"SELECT id, ownership_verified_at, sending_enabled, is_suspended,
-                             custom_return_path_domain::text AS custom_return_path,
-                             daily_send_limit AS domain_daily_limit,
-                             (SELECT COUNT(*)::int FROM message_recipients mr JOIN messages msg ON msg.id = mr.message_id WHERE msg.domain_id = domains.id AND mr.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')) AS domain_sent_today
-                        FROM domains
-                       WHERE organization_id = $1 AND LOWER(domain_name::text) = $2
-                       LIMIT 1",
-                )
-                .bind(org_uuid)
-                .bind(&sender_domain)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|_| SmtpResponse::service_unavailable("Temporary domain lookup failure"))?;
-
-                let Some(drow) = dom_row else {
-                    return Err(SmtpResponse::single(
-                        550,
-                        Some("5.7.1"),
-                        "Sender domain is not registered under your organization",
-                    ));
-                };
-                let verified_at: Option<chrono::DateTime<chrono::Utc>> =
-                    drow.try_get("ownership_verified_at").ok().flatten();
-                let sending_enabled: bool = drow.try_get("sending_enabled").unwrap_or(false);
-                let is_suspended: bool = drow.try_get("is_suspended").unwrap_or(false);
-                if verified_at.is_none() || !sending_enabled || is_suspended {
-                    return Err(SmtpResponse::single(
-                        550,
-                        Some("5.7.1"),
-                        "Sender domain is unverified, disabled, or suspended",
-                    ));
-                }
-
-                let dom_uuid: Uuid = drow
-                    .try_get("id")
-                    .map_err(|_| SmtpResponse::service_unavailable("Domain lookup error"))?;
-                if let Ok(Some(ret_dom)) = drow.try_get::<Option<String>, _>("custom_return_path")
-                {
-                    if !ret_dom.trim().is_empty() {
-                        effective_env_from = format!("bounces+{dom_uuid}@{ret_dom}");
-                    }
-                }
-
-                // Filter out suppressed recipients under this organization.
-                let mut filtered_pairs = Vec::with_capacity(recipient_pairs.len());
-                for (rcpt_id_str, rcpt_addr) in &recipient_pairs {
-                    let is_suppressed = sqlx::query(
-                        r"SELECT 1 FROM suppression_entries
-                           WHERE (organization_id = $1 OR organization_id IS NULL)
-                             AND LOWER(email::text) = $2
-                           LIMIT 1",
-                    )
-                    .bind(org_uuid)
-                    .bind(rcpt_addr)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some();
-                    if !is_suppressed {
-                        filtered_pairs.push((rcpt_id_str.clone(), rcpt_addr.clone()));
-                    }
-                }
-                if filtered_pairs.is_empty() {
-                    return Err(SmtpResponse::single(
-                        550,
-                        Some("5.1.1"),
-                        "All recipients are on the suppression list",
-                    ));
-                }
-                recipient_pairs = filtered_pairs;
-
-                let rcpt_count_i32 = i32::try_from(recipient_pairs.len()).unwrap_or(i32::MAX);
-                let daily_limit: i32 = crow.try_get("daily_send_limit").unwrap_or(0);
-                let sent_today: i32 = crow.try_get("sent_today").unwrap_or(0);
-                if daily_limit > 0 && sent_today.saturating_add(rcpt_count_i32) > daily_limit {
-                    return Err(SmtpResponse::single(
-                        452,
-                        Some("4.7.1"),
-                        "Organization daily sending quota exceeded",
-                    ));
-                }
-                let monthly_limit: i32 = crow.try_get("monthly_send_limit").unwrap_or(0);
-                let sent_month: i32 = crow.try_get("sent_month").unwrap_or(0);
-                if monthly_limit > 0 && sent_month.saturating_add(rcpt_count_i32) > monthly_limit {
-                    return Err(SmtpResponse::single(
-                        452,
-                        Some("4.7.1"),
-                        "Organization monthly sending quota exceeded",
-                    ));
-                }
-                if let Ok(Some(dom_limit)) = drow.try_get::<Option<i32>, _>("domain_daily_limit") {
-                    let dom_sent: i32 = drow.try_get("domain_sent_today").unwrap_or(0);
-                    if dom_limit >= 0 && dom_sent.saturating_add(rcpt_count_i32) > dom_limit {
-                        return Err(SmtpResponse::single(
-                            452,
-                            Some("4.7.1"),
-                            "Domain daily sending limit exceeded",
-                        ));
-                    }
-                }
-
-                let size_bytes = i32::try_from(raw_mime.len()).unwrap_or(i32::MAX);
-                sqlx::query(
-                    r"INSERT INTO messages (
-                        id, organization_id, domain_id, source_type, direction,
-                        smtp_credential_id, envelope_from, header_from, subject,
-                        message_id_header, body_storage_key, size_bytes, state
-                      ) VALUES ($1, $2, $3, 'smtp', 'outbound', $4, $5::citext, $6, $7, $8, $9, $10, 'queued')",
-                )
-                .bind(msg_uuid)
-                .bind(org_uuid)
-                .bind(dom_uuid)
-                .bind(cred_uuid)
-                .bind(&effective_env_from)
-                .bind(&header_from)
-                .bind(&subject)
-                .bind(&msg_id_header)
-                .bind(&stored.storage_key)
-                .bind(size_bytes)
-                .execute(&mut *tx)
-                .await
-                .map_err(|err| {
-                    error!(error = %err, "Failed inserting SMTP submitted message");
-                    SmtpResponse::service_unavailable("Temporary storage persistence failure")
-                })?;
-
-                for (rcpt_id_str, rcpt_addr) in &recipient_pairs {
-                    let rcpt_uuid = Uuid::parse_str(rcpt_id_str).unwrap_or_else(|_| Uuid::now_v7());
-                    let rcpt_domain = rcpt_addr
-                        .rsplit_once('@')
-                        .map_or("unknown", |(_, d)| d);
-                    sqlx::query(
-                        r"INSERT INTO message_recipients (
-                            id, message_id, organization_id, recipient_email, recipient_domain, recipient_type, state
-                          ) VALUES ($1, $2, $3, $4, $5, 'to', 'queued')",
-                    )
-                    .bind(rcpt_uuid)
-                    .bind(msg_uuid)
-                    .bind(org_uuid)
-                    .bind(rcpt_addr)
-                    .bind(rcpt_domain)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| SmtpResponse::service_unavailable("Recipient persistence failed"))?;
-
-                    sqlx::query(
-                        r"INSERT INTO email_events (id, organization_id, domain_id, message_id, message_recipient_id, event_type, metadata)
-                          VALUES ($1, $2, $3, $4, $5, 'accepted', $6)",
-                    )
-                    .bind(Uuid::now_v7())
-                    .bind(org_uuid)
-                    .bind(dom_uuid)
-                    .bind(msg_uuid)
-                    .bind(rcpt_uuid)
-                    .bind(serde_json::json!({
-                        "recipientEmail": rcpt_addr,
-                        "domain": sender_domain,
-                        "sourceType": "smtp",
-                        "smtpCredentialId": cred_uuid.to_string(),
-                        "detail": "Accepted by FastConnect SMTP submission (587/465)",
-                    }))
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| SmtpResponse::service_unavailable("Event persistence failed"))?;
-                }
-
-                let rcpt_i64 = i64::try_from(recipient_pairs.len()).unwrap_or(1);
-                let _ = sqlx::query(
-                    r"INSERT INTO credential_usage_buckets (
-                        organization_id, credential_type, credential_id, bucket_hour,
-                        messages_accepted, emails_submitted
-                      ) VALUES ($1, 'smtp', $2, date_trunc('hour', NOW()), $3, $3)
-                      ON CONFLICT (organization_id, credential_type, credential_id, bucket_hour)
-                      DO UPDATE SET
-                        messages_accepted = credential_usage_buckets.messages_accepted + $3,
-                        emails_submitted = credential_usage_buckets.emails_submitted + $3",
-                )
-                .bind(org_uuid)
-                .bind(cred_uuid)
-                .bind(rcpt_i64)
-                .execute(&mut *tx)
-                .await;
-
-                tx.commit().await.map_err(|_| {
-                    SmtpResponse::service_unavailable("Transaction commit failed")
-                })?;
-
-                resolved_org_id = org_uuid.to_string();
-                resolved_domain_id = Some(dom_uuid.to_string());
-            } else {
-                tx.rollback().await.ok();
-            }
+            let meta = SubmissionMetadata {
+                auth_username,
+                sender_domain: &sender_domain,
+                msg_uuid,
+                envelope_from,
+                header_from: &header_from,
+                subject: &subject,
+                msg_id_header: &msg_id_header,
+                storage_key: &stored.storage_key,
+                raw_mime_len: raw_mime.len(),
+            };
+            let (org_id, dom_id, env_from) =
+                Self::persist_submission_pg(pool, &meta, &mut recipient_pairs).await?;
+            resolved_org_id = org_id;
+            resolved_domain_id = dom_id;
+            effective_env_from = env_from;
         }
 
         let msg_id = msg_uuid.to_string();
