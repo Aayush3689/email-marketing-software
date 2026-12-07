@@ -81,25 +81,28 @@ export function SiteHeader() {
   return (
     <div className="sticky top-0 z-40">
       {/* Clean top announcement bar (Postmark style) */}
-      <div className="bg-[#23272D] px-4 py-2 text-center text-xs text-slate-200">
-        <span>Transactional API, SMTP Relay, &amp; Email Marketing — unified in one platform.</span>{' '}
+      <div className="bg-[#23272D] px-3 py-1.5 text-center text-[11px] text-slate-200 sm:px-4 sm:py-2 sm:text-xs">
+        <span className="hidden sm:inline">
+          Transactional API, SMTP Relay, &amp; Email Marketing — unified in one platform.
+        </span>
+        <span className="sm:hidden">API, SMTP &amp; Marketing in one platform.</span>{' '}
         <Link
           to="/docs/quickstart"
           className="ml-1.5 inline-flex items-center rounded border border-white/25 px-2 py-0.5 font-medium text-white transition-colors hover:bg-white/10"
         >
-          Read quickstart
+          Quickstart
         </Link>
       </div>
 
       <header
         ref={navRef}
-        className={`border-b transition-all duration-200 ${
+        className={`border-b transition-colors duration-200 ${
           scrolled
-            ? 'border-[#E5E0D5] bg-white/95 shadow-xs backdrop-blur-md'
-            : 'border-[#E7E2D8] bg-[#FAF8F4]/95 backdrop-blur-md'
+            ? 'border-[#E5E0D5] bg-white shadow-xs md:bg-white/95 md:backdrop-blur-md'
+            : 'border-[#E7E2D8] bg-[#FAF8F4] md:bg-[#FAF8F4]/95 md:backdrop-blur-md'
         }`}
       >
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:h-16 sm:px-6 lg:px-8">
           <Link
             to="/"
             aria-label="FastConnect Home"

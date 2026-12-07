@@ -139,27 +139,27 @@ export function HomePage() {
 
       {/* Section 1: Clean Light Split SaaS Hero (Postmark style) */}
       <section className="border-b border-[#E7E1D3] bg-[#F4EFE2]">
-        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 md:py-22 lg:px-8">
-          <div className="grid items-center gap-12 lg:grid-cols-[1.05fr_0.95fr]">
-            <div className="space-y-6">
-              <h1 className="font-display text-4xl font-extrabold tracking-tight text-[#1E2220] sm:text-5xl lg:text-[3.35rem] lg:leading-[1.1]">
+        <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-16 md:py-22 lg:px-8">
+          <div className="grid items-center gap-8 sm:gap-12 lg:grid-cols-[1.05fr_0.95fr]">
+            <div className="space-y-5 sm:space-y-6">
+              <h1 className="font-display text-[1.95rem] font-extrabold leading-[1.14] tracking-tight text-[#1E2220] sm:text-5xl lg:text-[3.35rem] lg:leading-[1.1]">
                 The email delivery &amp; marketing platform built for clarity
               </h1>
 
-              <p className="max-w-xl text-base leading-relaxed text-[#3F4743] sm:text-lg">
+              <p className="max-w-xl text-sm leading-relaxed text-[#3F4743] sm:text-lg">
                 Send transactional emails via REST API or SMTP relay, authenticate domains with fail-closed 2048-bit DKIM, and run marketing campaigns from one unified workspace.
               </p>
 
-              <div className="flex flex-wrap items-center gap-5 pt-2">
+              <div className="flex flex-col items-stretch gap-3 pt-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-5 sm:pt-2">
                 <a
                   href={getRegisterUrl()}
-                  className="inline-flex items-center gap-2 rounded-md bg-[#0E6B53] px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#0A5340]"
+                  className="inline-flex items-center justify-center gap-2 rounded-md bg-[#0E6B53] px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#0A5340]"
                 >
                   Start free in Sandbox
                 </a>
                 <Link
                   to="/docs/api"
-                  className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1E2220] underline decoration-[#1E2220]/40 underline-offset-4 transition-colors hover:text-[#0E6B53] hover:decoration-[#0E6B53]"
+                  className="inline-flex items-center justify-center gap-1.5 py-2 text-sm font-semibold text-[#1E2220] underline decoration-[#1E2220]/40 underline-offset-4 transition-colors hover:text-[#0E6B53] hover:decoration-[#0E6B53] sm:justify-start"
                 >
                   API documentation →
                 </Link>
@@ -169,7 +169,7 @@ export function HomePage() {
             <HeroHighlightsColumn />
           </div>
 
-          <div className="mt-14 border-t border-[#E4DEC9] pt-8 text-center">
+          <div className="mt-10 border-t border-[#E4DEC9] pt-6 text-center sm:mt-14 sm:pt-8">
             <p className="text-xs font-medium text-[#5C6460]">
               Built on TypeScript, PostgreSQL, RabbitMQ, Dovecot webmail, and a memory-safe Rust MTA (<code className="font-mono text-[#1E2220]">mail-engine</code>).
             </p>
@@ -178,10 +178,10 @@ export function HomePage() {
       </section>
 
       {/* Section 2: Centered Tabbed Code Card (Postmark "Start sending in minutes") */}
-      <section className="bg-[#FAF8F4] py-18 md:py-24">
+      <section className="bg-[#FAF8F4] py-12 sm:py-16 md:py-24">
         <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
           <Reveal className="text-center">
-            <h2 className="font-display text-3xl font-extrabold tracking-tight text-[#1E2220] sm:text-4xl">
+            <h2 className="font-display text-2xl font-extrabold tracking-tight text-[#1E2220] sm:text-4xl">
               Start sending in minutes
             </h2>
             <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-[#4A524D] sm:text-base">
@@ -190,15 +190,15 @@ export function HomePage() {
           </Reveal>
 
           <Reveal delayMs={90}>
-            <div className="mt-10">
-              {/* Clean white attached tab strip */}
-              <div className="flex flex-wrap items-end justify-center gap-1 px-2">
+            <div className="mt-8 sm:mt-10">
+              {/* Clean white attached tab strip (scrollable on tiny viewports) */}
+              <div className="flex flex-nowrap items-end gap-1 overflow-x-auto px-1 sm:flex-wrap sm:justify-center sm:px-2">
                 {CODE_TABS.map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => setDevTab(tab.id)}
-                    className={`rounded-t-lg border border-b-0 px-5 py-2.5 text-xs font-semibold transition-colors cursor-pointer sm:text-sm ${
+                    className={`shrink-0 rounded-t-lg border border-b-0 px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer sm:px-5 sm:py-2.5 sm:text-sm ${
                       devTab === tab.id
                         ? 'border-[#E5E0D5] bg-white text-[#0E6B53] shadow-[0_-2px_8px_rgba(0,0,0,0.03)]'
                         : 'border-transparent bg-transparent text-[#5C6460] hover:text-[#1E2220]'
@@ -210,22 +210,22 @@ export function HomePage() {
               </div>
 
               {/* Clean elevated white card wrapping light paper code */}
-              <div className="min-w-0 rounded-2xl border border-[#E5E0D5] bg-white p-4 shadow-[0_12px_36px_rgba(30,34,32,0.06)] sm:p-6">
+              <div className="min-w-0 rounded-2xl border border-[#E5E0D5] bg-white p-3.5 shadow-[0_12px_36px_rgba(30,34,32,0.06)] sm:p-6">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#EFEAE0] pb-3 text-xs text-[#5C6460]">
-                  <span className="font-mono text-[#1E2220]">
+                  <span className="truncate font-mono text-[11px] text-[#1E2220] sm:text-xs">
                     {devTab === 'smtp' ? 'mx1.fastconnect.in:587 (STARTTLS)' : 'POST https://api.fastconnect.in/v1/emails'}
                   </span>
                   <button
                     type="button"
                     onClick={() => void handleCopy()}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#E2DDD0] bg-[#FAF8F4] px-2.5 py-1 text-xs font-medium text-[#1E2220] hover:bg-[#F3EFE6] cursor-pointer"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#E2DDD0] bg-[#FAF8F4] px-2.5 py-1 text-xs font-medium text-[#1E2220] hover:bg-[#F3EFE6] cursor-pointer"
                   >
                     {copied ? <Check className="h-3.5 w-3.5 text-[#0E6B53]" /> : <Copy className="h-3.5 w-3.5" />}
                     {copied ? 'Copied' : 'Copy'}
                   </button>
                 </div>
 
-                <pre className="overflow-x-auto rounded-xl bg-[#FAF8F4] p-4 font-mono text-xs leading-relaxed text-[#22252A]">
+                <pre className="overflow-x-auto rounded-xl bg-[#FAF8F4] p-3 font-mono text-[11px] leading-relaxed text-[#22252A] sm:p-4 sm:text-xs">
                   <code>{CODE_SNIPPETS[devTab]}</code>
                 </pre>
 
@@ -266,8 +266,8 @@ export function HomePage() {
       </section>
 
       {/* Section 3: Postmark-Style Alternating Line-Art Feature Rows */}
-      <section className="border-t border-[#EFEAE0] bg-[#FAF8F4] py-12 md:py-16">
-        <div className="mx-auto max-w-6xl space-y-20 px-4 sm:px-6 lg:px-8">
+      <section className="border-t border-[#EFEAE0] bg-[#FAF8F4] py-10 sm:py-14 md:py-16">
+        <div className="mx-auto max-w-6xl space-y-12 px-4 sm:space-y-16 sm:px-6 md:space-y-20 lg:px-8">
           {/* Row 1: Coral Deliverability */}
           <div className="grid items-center gap-10 lg:grid-cols-2">
             <Reveal direction="left">

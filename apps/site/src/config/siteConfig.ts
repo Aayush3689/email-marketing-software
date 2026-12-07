@@ -134,11 +134,6 @@ export const RESOURCES_NAV_ITEMS: readonly NavLinkItem[] = [
     to: '/support',
     description: 'Troubleshooting guides and workspace assistance channels.',
   },
-  {
-    label: 'System Status',
-    to: '/status',
-    description: 'Live API health, database readiness and SMTP subsystem overview.',
-  },
 ];
 
 export interface FooterColumn {
@@ -179,7 +174,6 @@ export const FOOTER_COLUMNS: readonly FooterColumn[] = [
       { label: 'Tutorials', to: '/resources/tutorials' },
       { label: 'Deliverability Guide', to: '/resources/deliverability' },
       { label: 'Support Center', to: '/support' },
-      { label: 'System Status', to: '/status' },
     ],
   },
   {
@@ -228,7 +222,6 @@ export const ALL_DEFINED_ROUTES: readonly string[] = [
   '/resources/deliverability',
   '/blog',
   '/support',
-  '/status',
   '/company/about',
   '/company/contact',
   '/legal/privacy',

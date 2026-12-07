@@ -16,9 +16,6 @@ const DocsPage = lazy(() => import('./pages/DocsPage.js').then((m) => ({ default
 const ResourcesHubPage = lazy(() =>
   import('./pages/ResourcesAndContentPages.js').then((m) => ({ default: m.ResourcesHubPage }))
 );
-const SystemStatusPage = lazy(() =>
-  import('./pages/ResourcesAndContentPages.js').then((m) => ({ default: m.SystemStatusPage }))
-);
 const CompanyPage = lazy(() =>
   import('./pages/ResourcesAndContentPages.js').then((m) => ({ default: m.CompanyPage }))
 );
@@ -47,7 +44,7 @@ function ExternalPortalRedirect({ to, label }: { to: string; label: string }) {
       </p>
       <a
         href={to}
-        className="mt-4 inline-flex items-center justify-center rounded-lg bg-[#0d4d42] px-4 py-2 text-sm font-semibold text-white"
+        className="mt-4 inline-flex items-center justify-center rounded-md bg-[#0E6B53] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0A5340]"
       >
         Continue to {label}
       </a>
@@ -85,7 +82,6 @@ export function App() {
             />
             <Route path="/blog" element={<ResourcesHubPage section="blog" />} />
             <Route path="/support" element={<ResourcesHubPage section="support" />} />
-            <Route path="/status" element={<SystemStatusPage />} />
 
             <Route path="/company/about" element={<CompanyPage page="about" />} />
             <Route path="/company/contact" element={<CompanyPage page="contact" />} />

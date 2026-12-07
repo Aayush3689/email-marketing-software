@@ -23,7 +23,7 @@ export function ProductDetailPage({ forcedSlug }: { forcedSlug?: string | undefi
         canonicalPath={`/products/${spec.slug}`}
       />
 
-      <section className="border-b border-[#E7E1D3] bg-[#F4EFE2] py-14 md:py-20">
+      <section className="border-b border-[#E7E1D3] bg-[#F4EFE2] py-10 sm:py-14 md:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <Link
             to="/"
@@ -32,12 +32,12 @@ export function ProductDetailPage({ forcedSlug }: { forcedSlug?: string | undefi
             <ArrowLeft className="h-3.5 w-3.5" /> Back to platform overview
           </Link>
 
-          <div className="mt-6 grid items-start gap-10 lg:grid-cols-[1.2fr_0.8fr]">
-            <div className="space-y-4">
+          <div className="mt-6 grid items-start gap-8 sm:gap-10 lg:grid-cols-[1.2fr_0.8fr]">
+            <div className="min-w-0 space-y-4">
               <div className="text-xs font-bold uppercase tracking-wider text-[#0E6B53]">
                 {spec.eyebrow}
               </div>
-              <h1 className="font-display text-3xl font-extrabold tracking-tight text-[#1E2220] sm:text-5xl">
+              <h1 className="font-display text-[1.9rem] font-extrabold leading-[1.14] tracking-tight text-[#1E2220] sm:text-5xl">
                 {spec.headline}
               </h1>
               <p className="text-base leading-relaxed text-[#3F4743]">{spec.summary}</p>
@@ -57,16 +57,16 @@ export function ProductDetailPage({ forcedSlug }: { forcedSlug?: string | undefi
               </div>
             </div>
 
-            <div>
-              <div className="rounded-2xl border border-[#E5E0D5] bg-white p-5 shadow-xs">
+            <div className="min-w-0">
+              <div className="min-w-0 rounded-2xl border border-[#E5E0D5] bg-white p-5 shadow-xs">
                 <h2 className="text-xs font-bold uppercase tracking-wider text-[#5C6460]">
                   Technical Specifications
                 </h2>
                 <dl className="mt-4 divide-y divide-[#EFEAE0] text-xs">
                   {spec.technicalSpecs.map((item) => (
-                    <div key={item.label} className="py-2.5">
+                    <div key={item.label} className="min-w-0 py-2.5">
                       <dt className="font-medium text-[#5C6460]">{item.label}</dt>
-                      <dd className="mt-0.5 font-mono text-[#1E2220] break-words">{item.value}</dd>
+                      <dd className="mt-0.5 font-mono text-[#1E2220] break-all sm:break-words">{item.value}</dd>
                     </div>
                   ))}
                 </dl>

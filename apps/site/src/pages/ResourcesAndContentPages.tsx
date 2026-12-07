@@ -1,5 +1,4 @@
-import { Activity, BookOpen, CheckCircle2, LifeBuoy, Mail, RefreshCw, Shield, XCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { BookOpen, LifeBuoy, Mail, Shield } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { SeoHead } from '../components/SeoHead.js';
 import { getLoginUrl, getRegisterUrl, SITE_META } from '../config/siteConfig.js';
@@ -91,8 +90,8 @@ export function ResourcesHubPage({
                 <Link to="/docs/api" className="rounded-md border border-[#111816]/15 px-3 py-1.5 font-medium text-[#111816] hover:bg-[#FAF8F4]">
                   API Troubleshooting
                 </Link>
-                <Link to="/status" className="rounded-md border border-[#111816]/15 px-3 py-1.5 font-medium text-[#111816] hover:bg-[#FAF8F4]">
-                  Check System Status
+                <Link to="/docs/smtp" className="rounded-md border border-[#111816]/15 px-3 py-1.5 font-medium text-[#111816] hover:bg-[#FAF8F4]">
+                  SMTP Setup Guide
                 </Link>
               </div>
             </div>
@@ -148,120 +147,6 @@ export function ResourcesHubPage({
             ))}
           </div>
         )}
-        </div>
-      </section>
-    </>
-  );
-}
-
-export function SystemStatusPage() {
-  const [probe, setProbe] = useState<{
-    checkedAt: string;
-    healthOk: boolean | null;
-    readyOk: boolean | null;
-    detail: string;
-  }>({ checkedAt: 'Checking...', healthOk: null, readyOk: null, detail: '' });
-
-  const runProbe = async () => {
-    try {
-      const [hRes, rRes] = await Promise.all([
-        fetch('/healthz', { cache: 'no-store' }),
-        fetch('/readyz', { cache: 'no-store' }),
-      ]);
-      const hType = hRes.headers.get('content-type') || '';
-      const rType = rRes.headers.get('content-type') || '';
-      setProbe({
-        checkedAt: new Date().toISOString(),
-        healthOk: hRes.ok && hType.includes('application/json'),
-        readyOk: rRes.ok && rType.includes('application/json'),
-        detail: `HTTP /healthz=${hRes.status}, /readyz=${rRes.status}`,
-      });
-    } catch (err) {
-      setProbe({
-        checkedAt: new Date().toISOString(),
-        healthOk: false,
-        readyOk: false,
-        detail: err instanceof Error ? err.message : 'Unable to reach /healthz',
-      });
-    }
-  };
-
-  useEffect(() => {
-    void runProbe();
-  }, []);
-
-  return (
-    <>
-      <SeoHead
-        title="System Status"
-        description="Live operational connectivity check against FastConnect /healthz and /readyz endpoints."
-        canonicalPath="/status"
-      />
-      <section className="border-b border-[#E7E1D3] bg-[#F4EFE2] py-14">
-        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-          <div>
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#0E6B53]">
-              <Activity className="h-3.5 w-3.5" /> Live System Probe
-            </div>
-            <h1 className="mt-2 font-display text-3xl font-extrabold text-[#1E2220]">System Status</h1>
-          </div>
-          <button
-            type="button"
-            onClick={() => void runProbe()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#DCD6C8] bg-white px-3.5 py-2 text-xs font-semibold text-[#1E2220] hover:bg-[#FAF8F4] cursor-pointer"
-          >
-            <RefreshCw className="h-3.5 w-3.5" /> Re-check Now
-          </button>
-        </div>
-      </section>
-
-      <section className="bg-[#FAF8F4] py-12">
-        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 space-y-6">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="rounded-xl border border-[#111816]/12 bg-white p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-[#111816]">REST API Liveness (/healthz)</span>
-              {probe.healthOk ? (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                  <CheckCircle2 className="h-4 w-4" /> Operational
-                </span>
-              ) : probe.healthOk === false ? (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-red-600">
-                  <XCircle className="h-4 w-4" /> Unreachable / Degraded
-                </span>
-              ) : (
-                <span className="text-xs text-[#5C6662]">Checking...</span>
-              )}
-            </div>
-            <p className="mt-2 text-xs text-[#4A5551]">Checks Express v1 API HTTP availability.</p>
-          </div>
-
-          <div className="rounded-xl border border-[#111816]/12 bg-white p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-[#111816]">Database &amp; Core Readiness (/readyz)</span>
-              {probe.readyOk ? (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                  <CheckCircle2 className="h-4 w-4" /> Ready
-                </span>
-              ) : probe.readyOk === false ? (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-red-600">
-                  <XCircle className="h-4 w-4" /> Degraded
-                </span>
-              ) : (
-                <span className="text-xs text-[#5C6662]">Checking...</span>
-              )}
-            </div>
-            <p className="mt-2 text-xs text-[#4A5551]">Verifies live PostgreSQL dependency health.</p>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-[#111816]/12 bg-white p-4 text-xs text-[#4A5551]">
-          <div>Last checked: <span className="font-mono text-[#111816]">{probe.checkedAt}</span></div>
-          {probe.detail && <div className="mt-1 font-mono text-[#111816]">{probe.detail}</div>}
-          <p className="mt-2 text-[11px] text-[#5C6662]">
-            Note: This page runs a direct browser health check against live backend probes rather than publishing fabricated historical SLA percentages.
-          </p>
-        </div>
         </div>
       </section>
     </>

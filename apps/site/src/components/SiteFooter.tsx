@@ -72,12 +72,8 @@ export function SiteFooter() {
             <a href={SITE_META.mailOrigin} className="transition-colors hover:text-[#1E2220]">
               Webmail
             </a>
-            <Link
-              to="/status"
-              className="inline-flex items-center gap-1.5 transition-colors hover:text-[#1E2220]"
-            >
-              <span className="h-2 w-2 rounded-full bg-emerald-600" aria-hidden="true" />
-              System Status
+            <Link to="/docs/api" className="transition-colors hover:text-[#1E2220]">
+              Documentation
             </Link>
             <Link to="/company/contact" className="transition-colors hover:text-[#1E2220]">
               {SITE_META.contactEmail}

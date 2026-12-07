@@ -22,7 +22,9 @@ describe('@mail/site configuration & integrity checks', () => {
     for (const item of allLinks) {
       assert.ok(routeSet.has(item.to), `Unmapped route in navigation/footer: ${item.to}`);
       assert.ok(!item.to.includes('admin'), `Internal admin route exposed publicly: ${item.to}`);
+      assert.notEqual(item.to, '/status', 'System status route should not be exposed publicly');
     }
+    assert.ok(!routeSet.has('/status'));
   });
 
   it('pricing config mirrors real Sandbox database defaults and requires approval for paid tiers', () => {

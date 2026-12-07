@@ -58,8 +58,8 @@ const SOLUTIONS = [
       'Audit logging across API key creation, SMTP provisioning and DNS changes',
       'Live SMTP handshake & authentication verification tool in Developer Center',
     ],
-    ctaLabel: 'Inspect Architecture & Status',
-    ctaTo: '/status',
+    ctaLabel: 'Read API & Architecture Docs',
+    ctaTo: '/docs/api-reference',
   },
 ] as const;
 

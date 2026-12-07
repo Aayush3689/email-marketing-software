@@ -235,7 +235,7 @@ export function DocsPage({ section }: { section: DocsSectionKey }) {
             </nav>
           </aside>
 
-          <article className="min-w-0 space-y-8 rounded-2xl border border-[#E5E0D5] bg-white p-6 text-sm text-[#4A524D] shadow-xs sm:p-8">
+          <article className="min-w-0 space-y-8 rounded-2xl border border-[#E5E0D5] bg-white p-4 text-sm text-[#4A524D] shadow-xs sm:p-8">
           {section === 'quickstart' && (
             <>
               <div className="space-y-2">
@@ -349,17 +349,34 @@ export function DocsPage({ section }: { section: DocsSectionKey }) {
 
           {(section === 'api-reference' || section === 'api') && (
             <div className="space-y-4">
-              <h2 className="text-lg font-bold text-slate-950">Canonical v1 Endpoints &amp; Error Codes</h2>
-              <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <h2 className="text-lg font-bold text-[#1E2220]">Canonical v1 Endpoints &amp; Error Codes</h2>
+              {/* Stacked endpoint cards for narrow phones (< md) */}
+              <div className="space-y-2.5 md:hidden">
+                {[
+                  { ep: 'POST /v1/emails', scope: 'emails:send', desc: 'Submit transactional message with attachments & idempotency' },
+                  { ep: 'GET /v1/domains', scope: 'domains:read', desc: 'List domains & verification/DNS health summary' },
+                  { ep: 'GET /v1/developer/overview', scope: 'activity:read', desc: 'Overview metrics, active credentials & quotas' },
+                  { ep: 'GET /v1/developer/activity', scope: 'activity:read', desc: 'Filterable message delivery logs & SMTP status' },
+                  { ep: 'GET /v1/developer/usage', scope: 'analytics:read', desc: 'API 2xx/4xx/5xx & SMTP auth/session metrics' },
+                  { ep: 'POST /v1/webhooks/:id/test', scope: 'webhooks:manage', desc: 'Dispatch signed synthetic webhook test payload' },
+                ].map((row) => (
+                  <div key={row.ep} className="rounded-lg border border-[#E5E0D5] bg-[#FAF8F4] p-3 text-xs">
+                    <div className="font-mono font-semibold text-[#1E2220] break-all">{row.ep}</div>
+                    <div className="mt-1 font-mono text-[11px] text-[#0E6B53]">Scope: {row.scope}</div>
+                    <p className="mt-1 text-[#4A524D]">{row.desc}</p>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden overflow-x-auto rounded-lg border border-[#E5E0D5] md:block">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr className="border-b border-[#E5E0D5] bg-[#FAF8F4] text-[#5C6460]">
                       <th className="py-2.5 px-3">Method &amp; Path</th>
                       <th className="py-2.5 px-3">Required Scope</th>
                       <th className="py-2.5 px-3">Purpose</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200 font-mono text-[11px]">
+                  <tbody className="divide-y divide-[#EFEAE0] font-mono text-[11px]">
                     <tr><td className="py-2 px-3">POST /v1/emails</td><td className="py-2 px-3">emails:send</td><td className="py-2 px-3 font-sans text-xs">Submit transactional message with attachments &amp; idempotency</td></tr>
                     <tr><td className="py-2 px-3">GET /v1/domains</td><td className="py-2 px-3">domains:read</td><td className="py-2 px-3 font-sans text-xs">List domains &amp; verification/DNS health summary</td></tr>
                     <tr><td className="py-2 px-3">GET /v1/developer/overview</td><td className="py-2 px-3">activity:read</td><td className="py-2 px-3 font-sans text-xs">Overview metrics, active credentials &amp; quotas</td></tr>
