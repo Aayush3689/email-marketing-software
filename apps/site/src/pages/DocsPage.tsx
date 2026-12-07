@@ -196,45 +196,46 @@ export function DocsPage({ section }: { section: DocsSectionKey }) {
         canonicalPath={`/docs/${section}`}
       />
 
-      <div className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-8 sm:px-6 lg:px-8">
+      <div className="bg-obsidian-grid border-b border-white/10 text-white">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-10 sm:px-6 lg:px-8">
           <div>
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-blue-700">
+            <div className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-emerald-400">
               <BookOpen className="h-3.5 w-3.5" /> FastConnect Developer Documentation
             </div>
-            <h1 className="mt-2 text-2xl font-bold text-slate-950 sm:text-3xl">
+            <h1 className="mt-2 text-2xl font-extrabold text-white sm:text-4xl">
               {DOC_NAV.find((d) => d.key === section)?.label ?? 'Documentation'}
             </h1>
           </div>
           <a
             href={getRegisterUrl()}
-            className="inline-flex items-center rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+            className="inline-flex items-center rounded-lg bg-[#2DD4A0] px-4 py-2 text-xs font-bold text-[#06130F] transition-colors hover:bg-[#4EE5B6]"
           >
             Open Developer Center in App
           </a>
         </div>
       </div>
 
-      <div className="mx-auto grid max-w-7xl gap-8 px-4 py-10 sm:px-6 lg:grid-cols-[220px_1fr] lg:px-8">
-        <aside className="min-w-0">
-          <nav aria-label="Documentation sections" className="flex flex-row gap-1 overflow-x-auto pb-1 lg:flex-col lg:pb-0">
-            {DOC_NAV.map((item) => (
-              <Link
-                key={item.key}
-                to={item.to}
-                className={`shrink-0 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
-                  section === item.key
-                    ? 'bg-blue-700 text-white'
-                    : 'text-slate-700 hover:bg-slate-200/60 hover:text-slate-950'
-                }`}
-              >
-                {item.label}
-              </Link>
-            ))}
-          </nav>
-        </aside>
+      <div className="bg-paper-grid py-10">
+        <div className="mx-auto grid max-w-7xl gap-8 px-4 sm:px-6 lg:grid-cols-[220px_1fr] lg:px-8">
+          <aside className="min-w-0">
+            <nav aria-label="Documentation sections" className="flex flex-row gap-1 overflow-x-auto pb-1 lg:flex-col lg:pb-0">
+              {DOC_NAV.map((item) => (
+                <Link
+                  key={item.key}
+                  to={item.to}
+                  className={`shrink-0 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                    section === item.key
+                      ? 'bg-[#0D5C4B] text-white shadow-xs'
+                      : 'text-[#4A5551] hover:bg-white hover:text-[#111816]'
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              ))}
+            </nav>
+          </aside>
 
-        <article className="min-w-0 space-y-8 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 text-sm text-slate-700">
+          <article className="min-w-0 space-y-8 rounded-2xl border border-[#111816]/12 bg-white p-6 text-sm text-[#4A5551] shadow-xs sm:p-8">
           {section === 'quickstart' && (
             <>
               <div className="space-y-2">
@@ -265,30 +266,30 @@ export function DocsPage({ section }: { section: DocsSectionKey }) {
           {(section === 'api' || section === 'quickstart' || section === 'integrations') && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="flex items-center gap-2 text-lg font-bold text-slate-950">
-                  <Terminal className="h-4 w-4 text-blue-700" />
+                <h2 className="flex items-center gap-2 text-lg font-bold text-[#111816]">
+                  <Terminal className="h-4 w-4 text-[#0D5C4B]" />
                   REST API Examples (POST /v1/emails)
                 </h2>
                 <button
                   type="button"
                   onClick={() => void handleCopy(REST_EXAMPLES[apiLang])}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#111816]/15 px-2.5 py-1 text-xs font-medium text-[#111816] hover:bg-[#F7F4EC] cursor-pointer"
                 >
                   {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
                   {copied ? 'Copied' : 'Copy snippet'}
                 </button>
               </div>
 
-              <div className="flex flex-wrap gap-1 border-b border-slate-200 pb-2 text-xs">
+              <div className="flex flex-wrap gap-1 border-b border-[#111816]/10 pb-2 text-xs">
                 {(Object.keys(REST_EXAMPLES) as Array<keyof typeof REST_EXAMPLES>).map((lang) => (
                   <button
                     key={lang}
                     type="button"
                     onClick={() => setApiLang(lang)}
-                    className={`rounded px-2.5 py-1 font-medium capitalize cursor-pointer ${
+                    className={`rounded-md px-2.5 py-1 font-medium capitalize cursor-pointer ${
                       apiLang === lang
-                        ? 'bg-blue-700 text-white'
-                        : 'text-slate-600 hover:bg-slate-100'
+                        ? 'bg-[#0D5C4B] text-white'
+                        : 'text-[#4A5551] hover:bg-[#F7F4EC]'
                     }`}
                   >
                     {lang}
@@ -296,7 +297,7 @@ export function DocsPage({ section }: { section: DocsSectionKey }) {
                 ))}
               </div>
 
-              <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100">
+              <pre className="overflow-x-auto rounded-xl border border-[#111816]/15 bg-[#090D0C] p-4 font-mono text-xs leading-relaxed text-slate-100">
                 <code>{REST_EXAMPLES[apiLang]}</code>
               </pre>
             </div>
@@ -304,35 +305,35 @@ export function DocsPage({ section }: { section: DocsSectionKey }) {
 
           {(section === 'smtp' || section === 'integrations') && (
             <div className="space-y-4">
-              <h2 className="flex items-center gap-2 text-lg font-bold text-slate-950">
-                <Server className="h-4 w-4 text-blue-700" />
+              <h2 className="flex items-center gap-2 text-lg font-bold text-[#111816]">
+                <Server className="h-4 w-4 text-[#0D5C4B]" />
                 SMTP Relay Configuration (mx1.fastconnect.in)
               </h2>
               <div className="grid gap-3 sm:grid-cols-3 text-xs">
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                  <div className="text-slate-500">Host</div>
-                  <div className="font-mono font-semibold text-slate-900">mx1.fastconnect.in</div>
+                <div className="rounded-lg border border-[#111816]/10 bg-[#FAF8F4] p-3">
+                  <div className="text-[#5C6662]">Host</div>
+                  <div className="font-mono font-semibold text-[#111816]">mx1.fastconnect.in</div>
                 </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                  <div className="text-slate-500">Recommended Port</div>
-                  <div className="font-mono font-semibold text-slate-900">587 (STARTTLS)</div>
+                <div className="rounded-lg border border-[#111816]/10 bg-[#FAF8F4] p-3">
+                  <div className="text-[#5C6662]">Recommended Port</div>
+                  <div className="font-mono font-semibold text-[#111816]">587 (STARTTLS)</div>
                 </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                  <div className="text-slate-500">Implicit TLS Port</div>
-                  <div className="font-mono font-semibold text-slate-900">465 (SMTPS / SSL)</div>
+                <div className="rounded-lg border border-[#111816]/10 bg-[#FAF8F4] p-3">
+                  <div className="text-[#5C6662]">Implicit TLS Port</div>
+                  <div className="font-mono font-semibold text-[#111816]">465 (SMTPS / SSL)</div>
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-1 border-b border-slate-200 pb-2 text-xs">
+              <div className="flex flex-wrap gap-1 border-b border-[#111816]/10 pb-2 text-xs">
                 {(Object.keys(SMTP_EXAMPLES) as Array<keyof typeof SMTP_EXAMPLES>).map((lang) => (
                   <button
                     key={lang}
                     type="button"
                     onClick={() => setSmtpLang(lang)}
-                    className={`rounded px-2.5 py-1 font-medium capitalize cursor-pointer ${
+                    className={`rounded-md px-2.5 py-1 font-medium capitalize cursor-pointer ${
                       smtpLang === lang
-                        ? 'bg-blue-700 text-white'
-                        : 'text-slate-600 hover:bg-slate-100'
+                        ? 'bg-[#0D5C4B] text-white'
+                        : 'text-[#4A5551] hover:bg-[#F7F4EC]'
                     }`}
                   >
                     {lang}
@@ -340,7 +341,7 @@ export function DocsPage({ section }: { section: DocsSectionKey }) {
                 ))}
               </div>
 
-              <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100">
+              <pre className="overflow-x-auto rounded-xl border border-[#111816]/15 bg-[#090D0C] p-4 font-mono text-xs leading-relaxed text-slate-100">
                 <code>{SMTP_EXAMPLES[smtpLang]}</code>
               </pre>
             </div>
@@ -384,7 +385,7 @@ export function DocsPage({ section }: { section: DocsSectionKey }) {
                 FastConnect signs every webhook payload with your endpoint secret (<code className="font-mono">whsec_...</code>) using HMAC-SHA256 over{' '}
                 <code className="font-mono">${'{timestamp}'}.${'{rawBody}'}</code> inside the <code className="font-mono">X-MailForge-Signature</code> header.
               </p>
-              <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100">
+              <pre className="overflow-x-auto rounded-xl border border-[#111816]/15 bg-[#090D0C] p-4 font-mono text-xs leading-relaxed text-slate-100">
                 <code>{`// Header: X-MailForge-Signature: t=1765000000,v1=9a8b...
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
@@ -396,7 +397,8 @@ const valid = timingSafeEqual(Buffer.from(parts.v1), Buffer.from(expected));`}</
               </pre>
             </div>
           )}
-        </article>
+          </article>
+        </div>
       </div>
     </>
   );

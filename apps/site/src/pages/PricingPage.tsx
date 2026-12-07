@@ -1,6 +1,7 @@
 import { AlertCircle, ArrowRight, Check } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { Reveal, SectionEyebrow } from '../components/MotionPrimitives.js';
 import { SeoHead } from '../components/SeoHead.js';
 import {
   type BillingInterval,
@@ -24,21 +25,24 @@ export function PricingPage() {
         canonicalPath="/pricing"
       />
 
-      <section className="border-b border-slate-200 bg-white py-16 md:py-20">
+      {/* Obsidian Page Header */}
+      <section className="bg-obsidian-grid border-b border-white/10 py-16 text-white md:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl space-y-4">
-            <div className="text-xs font-semibold uppercase tracking-wider text-blue-700">
-              Pricing &amp; Plans
-            </div>
-            <h1 className="text-3xl font-bold tracking-tight text-slate-950 sm:text-5xl">
+          <Reveal className="max-w-3xl space-y-4">
+            <SectionEyebrow code="PRICING" label="Transparent Quotas" dark />
+            <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-5xl">
               Predictable email infrastructure pricing as your sending grows.
             </h1>
-            <p className="text-base leading-relaxed text-slate-600">
+            <p className="text-base leading-relaxed text-slate-300">
               Every plan includes our core REST API, SMTP Relay (ports 587 &amp; 465), 2048-bit DKIM signing, suppression management, normalized subscriber CRM, and delivery event tracing.
             </p>
-          </div>
+          </Reveal>
+        </div>
+      </section>
 
-          <div className="mt-8 flex flex-col items-start justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50/70 p-4 sm:flex-row sm:items-center">
+      <section className="border-b border-[#111816]/10 bg-white py-14 md:py-18">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div className="flex flex-col items-start justify-between gap-4 rounded-xl border border-amber-700/20 bg-amber-50/70 p-4 sm:flex-row sm:items-center">
             <div className="flex items-start gap-3 text-xs leading-relaxed text-amber-950">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
               <div>
@@ -49,14 +53,14 @@ export function PricingPage() {
 
           <div className="mt-8 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-3">
-              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 text-xs font-medium">
+              <div className="inline-flex rounded-lg border border-[#111816]/12 bg-[#F7F4EC] p-1 text-xs font-medium">
                 <button
                   type="button"
                   onClick={() => setInterval('monthly')}
                   className={`rounded-md px-3.5 py-1.5 transition-colors cursor-pointer ${
                     interval === 'monthly'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-[#0D5C4B] text-white shadow-xs'
+                      : 'text-[#4A5551] hover:text-[#111816]'
                   }`}
                 >
                   Monthly Reference
@@ -66,33 +70,35 @@ export function PricingPage() {
                   onClick={() => setInterval('annual')}
                   className={`rounded-md px-3.5 py-1.5 transition-colors cursor-pointer ${
                     interval === 'annual'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-[#0D5C4B] text-white shadow-xs'
+                      : 'text-[#4A5551] hover:text-[#111816]'
                   }`}
                 >
                   Annual Presentation
                 </button>
               </div>
               {interval === 'annual' && (
-                <span className="text-xs text-slate-500">{PRICING_POLICY_NOTICE.annualNote}</span>
+                <span className="text-xs text-[#5C6662]">{PRICING_POLICY_NOTICE.annualNote}</span>
               )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="mr-1 font-medium text-slate-600">Monthly volume target:</span>
+              <span className="mr-1 font-medium text-[#4A5551]">Monthly volume target:</span>
               {PRICING_TIERS.map((tier) => (
                 <button
                   key={tier.id}
                   type="button"
                   onClick={() => setSelectedVolumeId(tier.id)}
-                  className={`rounded-md border px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                  className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
                     selectedVolumeId === tier.id
-                      ? 'border-blue-600 bg-blue-50 text-blue-800'
-                      : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900'
+                      ? 'border-[#0D5C4B] bg-[#E4F3ED] text-[#0D5C4B]'
+                      : 'border-[#111816]/12 bg-white text-[#4A5551] hover:text-[#111816]'
                   }`}
                 >
                   {tier.monthlyEmailVolume >= 1_000_000
-                    ? `${(tier.monthlyEmailVolume / 1_000_000).toFixed(tier.monthlyEmailVolume % 1_000_000 === 0 ? 0 : 1)}M${tier.id === 'enterprise' ? '+' : ''}`
+                    ? `${(tier.monthlyEmailVolume / 1_000_000).toFixed(
+                        tier.monthlyEmailVolume % 1_000_000 === 0 ? 0 : 1
+                      )}M${tier.id === 'enterprise' ? '+' : ''}`
                     : `${Math.round(tier.monthlyEmailVolume / 1_000)}k`}
                 </button>
               ))}
@@ -100,18 +106,19 @@ export function PricingPage() {
           </div>
 
           {selectedTier && (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#0D5C4B]/20 bg-[#F7F4EC] px-4 py-3 text-xs text-[#4A5551]">
               <span>
                 Recommended tier for{' '}
-                <strong className="text-slate-950">
+                <strong className="text-[#111816]">
                   {selectedTier.monthlyEmailVolume.toLocaleString()} emails/mo
                 </strong>
-                :{' '}
-                <strong className="text-blue-800">{selectedTier.name}</strong> ({selectedTier.maxDomains.toLocaleString()}{' '}
-                verified domains, {selectedTier.maxMailboxes.toLocaleString()} hosted mailboxes){' '}
+                : <strong className="text-[#0D5C4B]">{selectedTier.name}</strong> (
+                {selectedTier.maxDomains.toLocaleString()} verified domains,{' '}
+                {selectedTier.maxMailboxes.toLocaleString()} hosted mailboxes){' '}
               </span>
-              <span className="font-medium text-slate-900">
-                {formatTierPriceDisplay(selectedTier, interval).main} · {selectedTier.pricingStatusLabel}
+              <span className="font-semibold text-[#111816]">
+                {formatTierPriceDisplay(selectedTier, interval).main} ·{' '}
+                {selectedTier.pricingStatusLabel}
               </span>
             </div>
           )}
@@ -123,51 +130,54 @@ export function PricingPage() {
               return (
                 <div
                   key={tier.id}
-                  className={`flex flex-col justify-between rounded-2xl border p-6 transition-shadow ${
+                  className={`flex flex-col justify-between rounded-2xl border p-6 transition-all duration-200 ${
                     isSelected
-                      ? 'border-blue-600 bg-blue-50/30 shadow-md ring-1 ring-blue-600/20'
+                      ? 'border-[#0D5C4B] bg-[#E4F3ED]/40 shadow-md ring-1 ring-[#0D5C4B]/25'
                       : tier.highlighted
-                        ? 'border-blue-300 bg-blue-50/15 shadow-xs'
-                        : 'border-slate-200 bg-[#fafaf9]'
+                        ? 'border-[#0D5C4B]/45 bg-[#F7F4EC]'
+                        : 'border-[#111816]/12 bg-[#FAF8F4]'
                   }`}
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">
-                      <h2 className="text-base font-bold text-slate-900">{tier.name}</h2>
+                      <h2 className="text-base font-bold text-[#111816]">{tier.name}</h2>
                       {tier.badge && (
-                        <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
+                        <span className="rounded-full bg-[#0D5C4B] px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
                           {tier.badge}
                         </span>
                       )}
                     </div>
-                    <p className="mt-2 min-h-[42px] text-xs leading-relaxed text-slate-600">
+                    <p className="mt-2 min-h-[42px] text-xs leading-relaxed text-[#4A5551]">
                       {tier.tagline}
                     </p>
 
-                    <div className="mt-5 border-t border-slate-200/80 pt-5">
-                      <div className="text-3xl font-bold text-slate-950">{price.main}</div>
-                      <div className="mt-1 text-[11px] leading-snug text-slate-500">{price.sub}</div>
+                    <div className="mt-5 border-t border-[#111816]/10 pt-5">
+                      <div className="text-3xl font-extrabold text-[#111816]">{price.main}</div>
+                      <div className="mt-1 text-[11px] leading-snug text-[#5C6662]">
+                        {price.sub}
+                      </div>
                     </div>
 
-                    <div className="mt-4 space-y-1.5 rounded-lg border border-slate-200 bg-white p-3 text-xs">
-                      <div className="font-semibold text-slate-900">
+                    <div className="mt-4 space-y-1.5 rounded-xl border border-[#111816]/10 bg-white p-3 text-xs">
+                      <div className="font-semibold text-[#111816]">
                         {tier.monthlyEmailVolume.toLocaleString()} emails / mo
                       </div>
                       {tier.dailyQuota && (
-                        <div className="text-[11px] text-slate-600">
+                        <div className="text-[11px] text-[#4A5551]">
                           {tier.dailyQuota.toLocaleString()} / day sandbox limit
                         </div>
                       )}
-                      <div className="text-[11px] text-slate-600">
-                        {tier.maxDomains.toLocaleString()} domains • {tier.maxMailboxes.toLocaleString()} mailboxes
+                      <div className="text-[11px] text-[#4A5551]">
+                        {tier.maxDomains.toLocaleString()} domains •{' '}
+                        {tier.maxMailboxes.toLocaleString()} mailboxes
                       </div>
-                      <div className="text-[11px] text-slate-500">{tier.subscriberLimitNote}</div>
+                      <div className="text-[11px] text-[#5C6662]">{tier.subscriberLimitNote}</div>
                     </div>
 
-                    <ul className="mt-5 space-y-2 text-xs text-slate-700">
+                    <ul className="mt-5 space-y-2 text-xs text-[#4A5551]">
                       {tier.features.map((feat) => (
                         <li key={feat} className="flex items-start gap-2">
-                          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-700" />
+                          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0D5C4B]" />
                           <span>{feat}</span>
                         </li>
                       ))}
@@ -178,7 +188,7 @@ export function PricingPage() {
                     {tier.ctaType === 'contact' ? (
                       <Link
                         to="/company/contact"
-                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-50"
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#111816]/20 bg-white px-4 py-2.5 text-xs font-semibold text-[#111816] hover:bg-[#F7F4EC]"
                       >
                         {tier.ctaLabel}
                         <ArrowRight className="h-3.5 w-3.5" />
@@ -187,16 +197,16 @@ export function PricingPage() {
                       <a
                         href={getRegisterUrl(tier.id)}
                         className={`flex w-full items-center justify-center gap-1.5 rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors ${
-                          tier.highlighted
-                            ? 'bg-blue-700 text-white hover:bg-blue-800'
-                            : 'bg-slate-900 text-white hover:bg-slate-800'
+                          isSelected || tier.highlighted
+                            ? 'bg-[#0D5C4B] text-white hover:bg-[#094437]'
+                            : 'bg-[#111816] text-white hover:bg-[#232D2A]'
                         }`}
                       >
                         {tier.ctaLabel}
                         <ArrowRight className="h-3.5 w-3.5" />
                       </a>
                     )}
-                    <div className="text-center text-[10px] text-slate-500">
+                    <div className="text-center text-[10px] text-[#5C6662]">
                       {tier.pricingStatusLabel}
                     </div>
                   </div>
@@ -208,37 +218,39 @@ export function PricingPage() {
       </section>
 
       {/* Feature Matrix */}
-      <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
-        <h2 className="text-xl font-bold text-slate-950">Plan Capability Comparison</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Quota limits reflect actual backend billing and organization schema structures configured in FastConnect.
-        </p>
+      <section className="bg-paper-grid py-16">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <h2 className="text-2xl font-extrabold text-[#111816]">Plan Capability Comparison</h2>
+          <p className="mt-1 text-sm text-[#4A5551]">
+            Quota limits reflect actual backend billing and organization schema structures configured in FastConnect.
+          </p>
 
-        <div className="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white">
-          <table className="w-full min-w-[760px] border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
-                <th className="py-3.5 px-4 font-semibold">Dimension</th>
-                <th className="py-3.5 px-4 font-semibold">Sandbox / Trial</th>
-                <th className="py-3.5 px-4 font-semibold">Starter</th>
-                <th className="py-3.5 px-4 font-semibold">Growth</th>
-                <th className="py-3.5 px-4 font-semibold">Business / Scale</th>
-                <th className="py-3.5 px-4 font-semibold">Enterprise</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 text-slate-700">
-              {PRICING_COMPARISON_ROWS.map((row) => (
-                <tr key={row.capability}>
-                  <td className="py-3 px-4 font-medium text-slate-900">{row.capability}</td>
-                  <td className="py-3 px-4">{row.trial}</td>
-                  <td className="py-3 px-4">{row.starter}</td>
-                  <td className="py-3 px-4 font-medium text-blue-900">{row.growth}</td>
-                  <td className="py-3 px-4">{row.scale}</td>
-                  <td className="py-3 px-4">{row.enterprise}</td>
+          <div className="mt-6 overflow-x-auto rounded-2xl border border-[#111816]/12 bg-white shadow-xs">
+            <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#111816]/10 bg-[#FAF8F4] text-[#4A5551]">
+                  <th className="py-3.5 px-4 font-semibold">Dimension</th>
+                  <th className="py-3.5 px-4 font-semibold">Sandbox / Trial</th>
+                  <th className="py-3.5 px-4 font-semibold">Starter</th>
+                  <th className="py-3.5 px-4 font-semibold text-[#0D5C4B]">Growth</th>
+                  <th className="py-3.5 px-4 font-semibold">Business / Scale</th>
+                  <th className="py-3.5 px-4 font-semibold">Enterprise</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-[#111816]/8 text-[#4A5551]">
+                {PRICING_COMPARISON_ROWS.map((row) => (
+                  <tr key={row.capability} className="hover:bg-[#FAF8F4]/70">
+                    <td className="py-3 px-4 font-semibold text-[#111816]">{row.capability}</td>
+                    <td className="py-3 px-4">{row.trial}</td>
+                    <td className="py-3 px-4">{row.starter}</td>
+                    <td className="py-3 px-4 font-semibold text-[#0D5C4B]">{row.growth}</td>
+                    <td className="py-3 px-4">{row.scale}</td>
+                    <td className="py-3 px-4">{row.enterprise}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
     </>

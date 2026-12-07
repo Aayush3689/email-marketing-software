@@ -1,5 +1,6 @@
-import { ArrowRight, Building2, Code2, Layers, Server, Users } from 'lucide-react';
+import { ArrowRight, Building2, Code2, Server, Users } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { Reveal, SectionEyebrow } from '../components/MotionPrimitives.js';
 import { SeoHead } from '../components/SeoHead.js';
 import { getRegisterUrl } from '../config/siteConfig.js';
 
@@ -71,60 +72,65 @@ export function SolutionsPage() {
         canonicalPath="/solutions"
       />
 
-      <section className="border-b border-slate-200 bg-white py-16 md:py-20">
+      <section className="bg-obsidian-grid border-b border-white/10 py-16 text-white md:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl space-y-4">
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-blue-700">
-              <Layers className="h-3.5 w-3.5" /> Solutions
-            </div>
-            <h1 className="text-3xl font-bold tracking-tight text-slate-950 sm:text-5xl">
+          <Reveal className="max-w-3xl space-y-4">
+            <SectionEyebrow code="SOLUTIONS" label="Use Cases & Workloads" dark />
+            <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-5xl">
               Built for teams shipping reliable email across apps and audiences.
             </h1>
-            <p className="text-base leading-relaxed text-slate-600">
+            <p className="text-base leading-relaxed text-slate-300">
               Whether your primary workload is application-triggered REST emails, legacy framework SMTP relay, or structured lifecycle marketing, FastConnect unifies delivery and telemetry cleanly.
             </p>
-          </div>
+          </Reveal>
         </div>
       </section>
 
-      <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
-        <div className="grid gap-6 md:grid-cols-2">
-          {SOLUTIONS.map((sol) => {
-            const Icon = sol.icon;
-            return (
-              <div
-                key={sol.title}
-                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-7 shadow-xs"
-              >
-                <div>
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
-                    <Icon className="h-5 w-5" />
-                  </div>
-                  <h2 className="mt-5 text-xl font-bold text-slate-900">{sol.title}</h2>
-                  <p className="mt-2 text-sm leading-relaxed text-slate-600">{sol.summary}</p>
-                  <ul className="mt-5 space-y-2.5 text-xs text-slate-700">
-                    {sol.points.map((pt) => (
-                      <li key={pt} className="rounded-md bg-slate-50 px-3 py-2 border border-slate-100">
-                        {pt}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+      <section className="bg-paper-grid py-16">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div className="grid gap-6 md:grid-cols-2">
+            {SOLUTIONS.map((sol, idx) => {
+              const Icon = sol.icon;
+              return (
+                <Reveal key={sol.title} delayMs={(idx % 2) * 80}>
+                  <div className="flex h-full flex-col justify-between rounded-2xl border border-[#111816]/12 bg-white p-7 shadow-xs transition-all hover:-translate-y-0.5 hover:border-[#0D5C4B]/40 hover:shadow-md">
+                    <div>
+                      <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#0D5C4B]/15 bg-[#E4F3ED] text-[#0D5C4B]">
+                        <Icon className="h-5 w-5" />
+                      </div>
+                      <h2 className="mt-5 text-xl font-bold text-[#111816]">{sol.title}</h2>
+                      <p className="mt-2 text-sm leading-relaxed text-[#4A5551]">{sol.summary}</p>
+                      <ul className="mt-5 space-y-2 text-xs text-[#4A5551]">
+                        {sol.points.map((pt) => (
+                          <li
+                            key={pt}
+                            className="rounded-lg border border-[#111816]/8 bg-[#FAF8F4] px-3 py-2"
+                          >
+                            {pt}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
 
-                <div className="mt-6 flex items-center justify-between border-t border-slate-100 pt-4 text-xs">
-                  <Link
-                    to={sol.ctaTo}
-                    className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:text-blue-800"
-                  >
-                    {sol.ctaLabel} <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
-                  <a href={getRegisterUrl()} className="font-medium text-slate-600 hover:text-slate-900">
-                    Create workspace →
-                  </a>
-                </div>
-              </div>
-            );
-          })}
+                    <div className="mt-6 flex items-center justify-between border-t border-[#111816]/10 pt-4 text-xs">
+                      <Link
+                        to={sol.ctaTo}
+                        className="inline-flex items-center gap-1 font-semibold text-[#0D5C4B] hover:text-[#094437]"
+                      >
+                        {sol.ctaLabel} <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                      <a
+                        href={getRegisterUrl()}
+                        className="font-medium text-[#5C6662] hover:text-[#111816]"
+                      >
+                        Create workspace →
+                      </a>
+                    </div>
+                  </div>
+                </Reveal>
+              );
+            })}
+          </div>
         </div>
       </section>
     </>

@@ -1,7 +1,8 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: "Instrument Serif", Georgia, Cambria, "Times New Roman", Times, serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -9,12 +10,129 @@
   html {
     scroll-behavior: smooth;
     font-family: var(--font-sans);
-    color: #0f172a;
-    background-color: #fafaf9;
+    color: #111816;
+    background-color: #F7F4EC;
   }
 
   body {
     margin: 0;
     line-height: 1.6;
+  }
+}
+
+/* Architectural backgrounds & surface textures */
+.bg-obsidian-grid {
+  background-color: #090D0C;
+  background-image:
+    radial-gradient(ellipse 75% 55% at 50% -10%, rgba(45, 212, 160, 0.16), transparent 70%),
+    radial-gradient(ellipse 45% 40% at 85% 30%, rgba(245, 158, 11, 0.08), transparent 70%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: auto, auto, 48px 48px, 48px 48px;
+}
+
+.bg-dot-matrix {
+  background-image: radial-gradient(rgba(45, 212, 160, 0.22) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.bg-paper-grid {
+  background-color: #F7F4EC;
+  background-image:
+    linear-gradient(to right, rgba(13, 92, 75, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(13, 92, 75, 0.045) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.bg-forest-matte {
+  background-color: #0B1915;
+  background-image:
+    radial-gradient(ellipse 70% 60% at 20% 0%, rgba(45, 212, 160, 0.14), transparent 65%),
+    radial-gradient(ellipse 60% 50% at 90% 100%, rgba(217, 119, 6, 0.10), transparent 65%);
+}
+
+.bg-grain-overlay {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+}
+
+/* Smooth infinite marquee */
+@keyframes marquee-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-marquee {
+  display: flex;
+  width: max-content;
+  animation: marquee-scroll 34s linear infinite;
+}
+
+.marquee-wrapper:hover .animate-marquee {
+  animation-play-state: paused;
+}
+
+/* Subtle floating levitation for layered showcase cards */
+@keyframes float-gentle {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+.animate-float-gentle {
+  animation: float-gentle 6s ease-in-out infinite;
+}
+
+.animate-float-delayed {
+  animation: float-gentle 7.5s ease-in-out 1.2s infinite;
+}
+
+/* Scroll reveal motion */
+.reveal-base {
+  opacity: 0;
+  transform: translate3d(0, 22px, 0) scale(0.99);
+  transition:
+    opacity 680ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.reveal-base[data-direction="left"] {
+  transform: translate3d(-22px, 0, 0);
+}
+
+.reveal-base[data-direction="right"] {
+  transform: translate3d(22px, 0, 0);
+}
+
+.reveal-base[data-direction="none"] {
+  transform: none;
+}
+
+.reveal-base.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-marquee,
+  .animate-float-gentle,
+  .animate-float-delayed {
+    animation: none !important;
+  }
+  .reveal-base {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
   }
 }

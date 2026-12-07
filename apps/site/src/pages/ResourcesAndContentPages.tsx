@@ -32,42 +32,43 @@ export function ResourcesHubPage({
         }
       />
 
-      <section className="border-b border-slate-200 bg-white py-14 md:py-18">
+      <section className="bg-obsidian-grid border-b border-white/10 py-14 text-white md:py-18">
         <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
-          <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-blue-700">
+          <div className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-emerald-400">
             <BookOpen className="h-3.5 w-3.5" /> Resources
           </div>
-          <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-950 sm:text-4xl">
+          <h1 className="mt-2 text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
             {headings.title}
           </h1>
-          <p className="mt-3 text-base text-slate-600">{headings.desc}</p>
+          <p className="mt-3 text-base text-slate-300">{headings.desc}</p>
         </div>
       </section>
 
-      <section className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8 space-y-6">
+      <section className="bg-paper-grid py-12">
+        <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 space-y-6">
         {section === 'deliverability' && (
           <div className="grid gap-5 md:grid-cols-2">
             {[
               {
                 title: '1. Domain Ownership Verification',
-                text: 'Publish `_mailplat-verify.<yourdomain>` TXT first. FastConnect blocks unverified domains across REST API calls, SMTP credentials and campaigns.',
+                text: 'Publish _mailplat-verify.<yourdomain> TXT first. FastConnect blocks unverified domains across REST API calls, SMTP credentials and campaigns.',
               },
               {
                 title: '2. SPF 10-Lookup Compliance',
-                text: 'Keep total DNS lookup mechanisms at 10 or fewer under RFC 7208 and avoid multiple `v=spf1` records on the same apex.',
+                text: 'Keep total DNS lookup mechanisms at 10 or fewer under RFC 7208 and avoid multiple v=spf1 records on the same apex.',
               },
               {
                 title: '3. 2048-bit Fail-Closed DKIM',
-                text: 'Publish `<selector>._domainkey.<yourdomain>` TXT. FastConnect signs outbound MIME inside Rust crates/dkim without downgrading to unsigned mail.',
+                text: 'Publish <selector>._domainkey.<yourdomain> TXT. FastConnect signs outbound MIME inside Rust crates/dkim without downgrading to unsigned mail.',
               },
               {
                 title: '4. DMARC & Bounce Suppression',
-                text: 'Start with `p=none` or `p=quarantine`, inspect RUA reports, and keep 5xx hard-bounce auto-suppression active.',
+                text: 'Start with p=none or p=quarantine, inspect RUA reports, and keep 5xx hard-bounce auto-suppression active.',
               },
             ].map((item) => (
-              <div key={item.title} className="rounded-xl border border-slate-200 bg-white p-6">
-                <h2 className="text-base font-semibold text-slate-900">{item.title}</h2>
-                <p className="mt-2 text-sm text-slate-600">{item.text}</p>
+              <div key={item.title} className="rounded-xl border border-[#111816]/12 bg-white p-6">
+                <h2 className="text-base font-bold text-[#111816]">{item.title}</h2>
+                <p className="mt-2 text-sm text-[#4A5551]">{item.text}</p>
               </div>
             ))}
           </div>
@@ -75,30 +76,30 @@ export function ResourcesHubPage({
 
         {section === 'support' && (
           <div className="grid gap-6 md:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
-              <div className="flex items-center gap-2 font-semibold text-slate-900">
-                <LifeBuoy className="h-4 w-4 text-blue-700" /> Workspace Troubleshooting
+            <div className="rounded-xl border border-[#111816]/12 bg-white p-6 space-y-3">
+              <div className="flex items-center gap-2 font-bold text-[#111816]">
+                <LifeBuoy className="h-4 w-4 text-[#0D5C4B]" /> Workspace Troubleshooting
               </div>
-              <p className="text-sm text-slate-600">
+              <p className="text-sm text-[#4A5551]">
                 Use the live SMTP connection tester and Message Activity trace viewer inside{' '}
-                <a href={getLoginUrl()} className="font-medium text-blue-700 underline">
+                <a href={getLoginUrl()} className="font-semibold text-[#0D5C4B] underline">
                   app.fastconnect.in
                 </a>{' '}
                 to diagnose 401, 403, or TLS handshake issues quickly.
               </p>
               <div className="flex flex-wrap gap-2 pt-2 text-xs">
-                <Link to="/docs/api" className="rounded-md border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50">
+                <Link to="/docs/api" className="rounded-md border border-[#111816]/15 px-3 py-1.5 font-medium text-[#111816] hover:bg-[#FAF8F4]">
                   API Troubleshooting
                 </Link>
-                <Link to="/status" className="rounded-md border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50">
+                <Link to="/status" className="rounded-md border border-[#111816]/15 px-3 py-1.5 font-medium text-[#111816] hover:bg-[#FAF8F4]">
                   Check System Status
                 </Link>
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
-              <div className="flex items-center gap-2 font-semibold text-slate-900">
-                <Mail className="h-4 w-4 text-blue-700" /> Direct Support &amp; Abuse Contact
+            <div className="rounded-xl border border-[#111816]/12 bg-white p-6 space-y-3">
+              <div className="flex items-center gap-2 font-bold text-[#111816]">
+                <Mail className="h-4 w-4 text-[#0D5C4B]" /> Direct Support &amp; Abuse Contact
               </div>
               <p className="text-sm text-slate-600">
                 Reach the FastConnect support team for account quota upgrades, dedicated IP allocation inquiries, or security/abuse notices.
@@ -136,17 +137,18 @@ export function ResourcesHubPage({
               <Link
                 key={post.title}
                 to={post.to}
-                className="rounded-xl border border-slate-200 bg-white p-6 transition-colors hover:border-blue-300"
+                className="rounded-xl border border-[#111816]/12 bg-white p-6 transition-all hover:-translate-y-0.5 hover:border-[#0D5C4B]/40"
               >
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-700">
+                <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#0D5C4B]">
                   {post.cat}
                 </div>
-                <h2 className="mt-2 text-base font-bold text-slate-900">{post.title}</h2>
-                <p className="mt-2 text-xs leading-relaxed text-slate-600">{post.summary}</p>
+                <h2 className="mt-2 text-base font-bold text-[#111816]">{post.title}</h2>
+                <p className="mt-2 text-xs leading-relaxed text-[#4A5551]">{post.summary}</p>
               </Link>
             ))}
           </div>
         )}
+        </div>
       </section>
     </>
   );
@@ -195,27 +197,30 @@ export function SystemStatusPage() {
         description="Live operational connectivity check against FastConnect /healthz and /readyz endpoints."
         canonicalPath="/status"
       />
-      <section className="mx-auto max-w-4xl px-4 py-16 sm:px-6 lg:px-8 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <section className="bg-obsidian-grid border-b border-white/10 py-14 text-white">
+        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           <div>
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-blue-700">
+            <div className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-emerald-400">
               <Activity className="h-3.5 w-3.5" /> Live System Probe
             </div>
-            <h1 className="mt-1 text-3xl font-bold text-slate-950">System Status</h1>
+            <h1 className="mt-2 text-3xl font-extrabold text-white">System Status</h1>
           </div>
           <button
             type="button"
             onClick={() => void runProbe()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/5 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Re-check Now
           </button>
         </div>
+      </section>
 
+      <section className="bg-paper-grid py-12">
+        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 space-y-6">
         <div className="grid gap-4 sm:grid-cols-2">
-          <div className="rounded-xl border border-slate-200 bg-white p-5">
+          <div className="rounded-xl border border-[#111816]/12 bg-white p-5">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-slate-900">REST API Liveness (/healthz)</span>
+              <span className="text-sm font-bold text-[#111816]">REST API Liveness (/healthz)</span>
               {probe.healthOk ? (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
                   <CheckCircle2 className="h-4 w-4" /> Operational
@@ -225,15 +230,15 @@ export function SystemStatusPage() {
                   <XCircle className="h-4 w-4" /> Unreachable / Degraded
                 </span>
               ) : (
-                <span className="text-xs text-slate-500">Checking...</span>
+                <span className="text-xs text-[#5C6662]">Checking...</span>
               )}
             </div>
-            <p className="mt-2 text-xs text-slate-600">Checks Express v1 API HTTP availability.</p>
+            <p className="mt-2 text-xs text-[#4A5551]">Checks Express v1 API HTTP availability.</p>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5">
+          <div className="rounded-xl border border-[#111816]/12 bg-white p-5">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-slate-900">Database &amp; Core Readiness (/readyz)</span>
+              <span className="text-sm font-bold text-[#111816]">Database &amp; Core Readiness (/readyz)</span>
               {probe.readyOk ? (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
                   <CheckCircle2 className="h-4 w-4" /> Ready
@@ -243,19 +248,20 @@ export function SystemStatusPage() {
                   <XCircle className="h-4 w-4" /> Degraded
                 </span>
               ) : (
-                <span className="text-xs text-slate-500">Checking...</span>
+                <span className="text-xs text-[#5C6662]">Checking...</span>
               )}
             </div>
-            <p className="mt-2 text-xs text-slate-600">Verifies live PostgreSQL dependency health.</p>
+            <p className="mt-2 text-xs text-[#4A5551]">Verifies live PostgreSQL dependency health.</p>
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
-          <div>Last checked: <span className="font-mono text-slate-900">{probe.checkedAt}</span></div>
-          {probe.detail && <div className="mt-1 font-mono text-slate-700">{probe.detail}</div>}
-          <p className="mt-2 text-[11px] text-slate-500">
+        <div className="rounded-xl border border-[#111816]/12 bg-white p-4 text-xs text-[#4A5551]">
+          <div>Last checked: <span className="font-mono text-[#111816]">{probe.checkedAt}</span></div>
+          {probe.detail && <div className="mt-1 font-mono text-[#111816]">{probe.detail}</div>}
+          <p className="mt-2 text-[11px] text-[#5C6662]">
             Note: This page runs a direct browser health check against live backend probes rather than publishing fabricated historical SLA percentages.
           </p>
+        </div>
         </div>
       </section>
     </>
@@ -274,12 +280,17 @@ export function CompanyPage({ page }: { page: 'about' | 'contact' }) {
         }
         canonicalPath={`/company/${page}`}
       />
-      <section className="mx-auto max-w-4xl px-4 py-16 sm:px-6 lg:px-8 space-y-6">
-        <h1 className="text-3xl font-bold text-slate-950 sm:text-4xl">
-          {page === 'about' ? 'About FastConnect' : 'Contact FastConnect'}
-        </h1>
+      <section className="bg-obsidian-grid border-b border-white/10 py-14 text-white">
+        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
+          <h1 className="text-3xl font-extrabold text-white sm:text-4xl">
+            {page === 'about' ? 'About FastConnect' : 'Contact FastConnect'}
+          </h1>
+        </div>
+      </section>
+      <section className="bg-paper-grid py-12">
+        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 space-y-6">
         {page === 'about' ? (
-          <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-8 text-sm leading-relaxed text-slate-700">
+          <div className="space-y-4 rounded-2xl border border-[#111816]/12 bg-white p-8 text-sm leading-relaxed text-[#4A5551]">
             <p>
               FastConnect is built as a unified TypeScript, React, PostgreSQL, RabbitMQ, Dovecot and Rust email infrastructure platform. Our goal is to give engineering and growth teams clear control over transactional email, SMTP relay, DNS authentication and subscriber communications without fragmented vendors or opaque delivery telemetry.
             </p>
@@ -289,7 +300,7 @@ export function CompanyPage({ page }: { page: 'about' | 'contact' }) {
             <div className="pt-2">
               <a
                 href={getRegisterUrl()}
-                className="inline-flex rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800"
+                className="inline-flex rounded-lg bg-[#0D5C4B] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#094437]"
               >
                 Create Your Workspace
               </a>
@@ -297,22 +308,23 @@ export function CompanyPage({ page }: { page: 'about' | 'contact' }) {
           </div>
         ) : (
           <div className="grid gap-6 md:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-2">
-              <h2 className="text-base font-bold text-slate-900">Sales, Quotas &amp; Dedicated IPs</h2>
-              <p className="text-sm text-slate-600">
+            <div className="rounded-xl border border-[#111816]/12 bg-white p-6 space-y-2">
+              <h2 className="text-base font-bold text-[#111816]">Sales, Quotas &amp; Dedicated IPs</h2>
+              <p className="text-sm text-[#4A5551]">
                 Discuss Enterprise volume pricing, Business / Scale plan activation, dedicated IP pools and DPA execution.
               </p>
-              <div className="pt-2 font-mono text-xs text-blue-700">{SITE_META.contactEmail}</div>
+              <div className="pt-2 font-mono text-xs text-[#0D5C4B]">{SITE_META.contactEmail}</div>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-2">
-              <h2 className="text-base font-bold text-slate-900">Technical Support &amp; Compliance</h2>
-              <p className="text-sm text-slate-600">
+            <div className="rounded-xl border border-[#111816]/12 bg-white p-6 space-y-2">
+              <h2 className="text-base font-bold text-[#111816]">Technical Support &amp; Compliance</h2>
+              <p className="text-sm text-[#4A5551]">
                 Include your workspace organization ID and any relevant message trace IDs (x-trace-id) for faster assistance.
               </p>
-              <div className="pt-2 font-mono text-xs text-blue-700">{SITE_META.legalEmail}</div>
+              <div className="pt-2 font-mono text-xs text-[#0D5C4B]">{SITE_META.legalEmail}</div>
             </div>
           </div>
         )}
+        </div>
       </section>
     </>
   );
@@ -360,15 +372,21 @@ export function LegalPage({ doc }: { doc: keyof typeof LEGAL_DOCS }) {
         description={`FastConnect ${content.title} governing platform use, security and data handling.`}
         canonicalPath={`/legal/${doc}`}
       />
-      <section className="mx-auto max-w-4xl px-4 py-16 sm:px-6 lg:px-8 space-y-6">
-        <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-blue-700">
-          <Shield className="h-3.5 w-3.5" /> Legal &amp; Compliance
+      <section className="bg-obsidian-grid border-b border-white/10 py-14 text-white">
+        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 space-y-2">
+          <div className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-emerald-400">
+            <Shield className="h-3.5 w-3.5" /> Legal &amp; Compliance
+          </div>
+          <h1 className="text-3xl font-extrabold text-white">{content.title}</h1>
         </div>
-        <h1 className="text-3xl font-bold text-slate-950">{content.title}</h1>
-        <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-8 text-sm leading-relaxed text-slate-700">
-          {content.body.map((para) => (
-            <p key={para}>{para}</p>
-          ))}
+      </section>
+      <section className="bg-paper-grid py-12">
+        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
+          <div className="space-y-4 rounded-2xl border border-[#111816]/12 bg-white p-8 text-sm leading-relaxed text-[#4A5551]">
+            {content.body.map((para) => (
+              <p key={para}>{para}</p>
+            ))}
+          </div>
         </div>
       </section>
     </>
