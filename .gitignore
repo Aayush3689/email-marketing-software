@@ -19,7 +19,7 @@ certs/
 secrets/
 
 # Local Data & Logs
-data/
+/data/
 spool/
 logs/
 *.log

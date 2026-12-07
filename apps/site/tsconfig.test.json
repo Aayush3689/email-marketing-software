@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist-test",
+    "lib": ["ES2023", "DOM"]
+  },
+  "include": [
+    "src/config/pricing.ts",
+    "src/config/siteConfig.ts",
+    "src/config/pricing.test.ts"
+  ]
+}

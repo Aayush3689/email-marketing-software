@@ -101,10 +101,10 @@ fi
 # Step 2: Pull or build versioned Docker images BEFORE replacing running services
 if [[ "$PULL_IMAGES" == "true" ]]; then
   echo "Pulling versioned images for RELEASE_TAG=${RELEASE_TAG}..."
-  dc pull dovecot api scheduler mailbox-service mail-engine web mail admin
+  dc pull dovecot api scheduler mailbox-service mail-engine site web mail admin
 else
   echo "Building versioned images locally for RELEASE_TAG=${RELEASE_TAG}..."
-  dc build dovecot api scheduler mailbox-service mail-engine web mail admin
+  dc build dovecot api scheduler mailbox-service mail-engine site web mail admin
 fi
 
 # Step 3: Apply backward-compatible SQL migrations
@@ -122,7 +122,7 @@ dc run --rm --no-deps tls-init
 
 echo "Updating application containers for RELEASE_TAG=${RELEASE_TAG}..."
 dc up -d --no-deps --no-build \
-  dovecot api scheduler mailbox-service mail-engine web mail admin
+  dovecot api scheduler mailbox-service mail-engine site web mail admin
 dc up -d --no-deps \
   node-exporter prometheus grafana nginx
 dc exec -T nginx nginx -s reload

@@ -50,11 +50,11 @@ export RELEASE_TAG="$TARGET_TAG"
 
 if [[ -f "$ENV_FILE" ]]; then
   $DOCKER_BIN compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --no-deps --no-build \
-    api scheduler mailbox-service mail-engine web mail admin
+    api scheduler mailbox-service mail-engine site web mail admin
   $DOCKER_BIN compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T nginx nginx -s reload || true
 else
   $DOCKER_BIN compose -f "$COMPOSE_FILE" up -d --no-deps --no-build \
-    api scheduler mailbox-service mail-engine web mail admin
+    api scheduler mailbox-service mail-engine site web mail admin
 fi
 
 PUBLIC_CHECK="${PUBLIC_CHECK:-false}" "${ROOT_DIR}/scripts/smoke-test.sh"

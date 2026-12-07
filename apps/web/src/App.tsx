@@ -16,9 +16,22 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import {
+  BrowserRouter,
+  NavLink,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { type AuthUser, api, clearStoredTokens, getStoredToken } from './lib/api.js';
+import {
+  resolveAuthModeFromPath,
+  resolvePathForAuthMode,
+  resolvePostAuthRedirectPath,
+} from './lib/authRoute.js';
 import { AuthScreen } from './views/AuthScreen.js';
 import { CampaignsView } from './views/CampaignsView.js';
 import { CredentialsView } from './views/CredentialsView.js';
@@ -48,6 +61,7 @@ const NAV_ITEMS = [
 
 function DashboardShell() {
   const location = useLocation();
+  const navigate = useNavigate();
   const [dark, setDark] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [manualUser, setManualUser] = useState<AuthUser | null>(null);
@@ -69,9 +83,24 @@ function DashboardShell() {
   });
 
   const activeUser = manualUser ?? meQuery.data?.user ?? null;
+  const initialAuthMode = resolveAuthModeFromPath(location.pathname);
+
+  const handleAuthenticated = (user: AuthUser) => {
+    setManualUser(user);
+    const redirectTarget = resolvePostAuthRedirectPath(location.pathname);
+    if (redirectTarget) {
+      navigate(redirectTarget, { replace: true });
+    }
+  };
 
   if (!hasToken && !activeUser) {
-    return <AuthScreen onAuthenticated={(user) => setManualUser(user)} />;
+    return (
+      <AuthScreen
+        initialMode={initialAuthMode}
+        onModeChange={(next) => navigate(resolvePathForAuthMode(next), { replace: true })}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
   }
 
   if (hasToken && !activeUser && meQuery.isLoading) {
@@ -84,7 +113,13 @@ function DashboardShell() {
 
   if (hasToken && meQuery.isError && !manualUser) {
     clearStoredTokens();
-    return <AuthScreen onAuthenticated={(user) => setManualUser(user)} />;
+    return (
+      <AuthScreen
+        initialMode={initialAuthMode}
+        onModeChange={(next) => navigate(resolvePathForAuthMode(next), { replace: true })}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
   }
 
   const handleLogout = () => {

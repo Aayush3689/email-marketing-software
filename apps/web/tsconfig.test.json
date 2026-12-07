@@ -12,6 +12,8 @@
     "src/components/domains/domainUiHelpers.test.ts",
     "src/lib/webmail.ts",
     "src/lib/webmail.test.ts",
+    "src/lib/authRoute.ts",
+    "src/lib/authRoute.test.ts",
     "src/components/developer/developerHelpers.ts",
     "src/components/developer/developerHelpers.test.ts"
   ]

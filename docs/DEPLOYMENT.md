@@ -124,3 +124,22 @@ FROM_EMAIL="hello@fastconnect.in" \
 TO_EMAIL="your-personal-email@gmail.com" \
 node scripts/send-test-email.mjs
 ```
+
+---
+
+## 7. Domain & Reverse Proxy Architecture
+
+| Subdomain | Service | Purpose |
+| :--- | :--- | :--- |
+| `fastconnect.in` | `site` (`@mail/site`) | Public SaaS marketing website (+ `/v1/*` tracking/unsubscribe proxy; `/admin/` returns `404`) |
+| `www.fastconnect.in` | `nginx` | Permanent `301` redirect to `https://fastconnect.in` |
+| `app.fastconnect.in` | `web` (`@mail/web`) | Customer Developer Console, `/login`, and `/register` |
+| `api.fastconnect.in` | `api` (`@mail/api`) | Public REST API (`/v1/*`, `/healthz`, `/readyz`) |
+| `mail.fastconnect.in` | `mail` (`@mail/webmail`) | Customer Webmail frontend |
+| `admin.fastconnect.in` | `admin` (`@mail/admin`) | Internal administration portal (`/admin/v1/*`) |
+| `mx1.fastconnect.in` | `mail-engine` / `dovecot` | Authenticated SMTP (`587`/`465`), MX (`25`), and IMAPS (`993`) |
+
+Before cutover in production:
+1. Ensure DNS `A` records point `fastconnect.in`, `www.fastconnect.in`, `app.fastconnect.in`, `api.fastconnect.in`, `mail.fastconnect.in`, `admin.fastconnect.in`, and `mx1.fastconnect.in` to the EC2 host (or edge proxy).
+2. Ensure the Let's Encrypt certificate mounted at `/etc/letsencrypt/live/fastconnect.in/` includes all web SANs (`fastconnect.in`, `www.fastconnect.in`, `app.fastconnect.in`, `api.fastconnect.in`, `mail.fastconnect.in`, `admin.fastconnect.in`).
+3. Set `PUBLIC_APP_URL=https://app.fastconnect.in` and update `CORS_ORIGINS` in `.env` cleanly (`https://app.fastconnect.in,https://mail.fastconnect.in,https://fastconnect.in`).

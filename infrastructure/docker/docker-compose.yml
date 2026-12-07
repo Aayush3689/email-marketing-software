@@ -309,6 +309,26 @@ services:
     networks:
       - mailplat-internal
 
+  site:
+    image: ${IMAGE_REGISTRY:-ghcr.io/aayush3689/fastconnect}-site:${RELEASE_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.frontend
+      args:
+        WORKSPACE: "@mail/site"
+        APP_DIR: "apps/site"
+    container_name: mailplat-site
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5172:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - mailplat-internal
+
   web:
     image: ${IMAGE_REGISTRY:-ghcr.io/aayush3689/fastconnect}-web:${RELEASE_TAG:-local}
     build:
@@ -445,6 +465,8 @@ services:
       api:
         condition: service_healthy
       mailbox-service:
+        condition: service_healthy
+      site:
         condition: service_healthy
       web:
         condition: service_healthy

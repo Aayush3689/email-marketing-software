@@ -49,6 +49,7 @@ wait_http_ok "Rust MTA :9100/healthz" "http://127.0.0.1:9100/healthz" 20 mail-en
 wait_http_ok "Mailbox Service /healthz" "http://127.0.0.1:4100/healthz" 20 mailbox-service
 
 echo "[2/5] Checking frontend containers..."
+wait_http_ok "Public Marketing Site (site)" "http://127.0.0.1:5172/" 15
 wait_http_ok "Customer Console (web)" "http://127.0.0.1:5173/" 15
 wait_http_ok "Webmail (mail)" "http://127.0.0.1:5174/" 15
 wait_http_ok "Admin Console (admin)" "http://127.0.0.1:5175/" 15
@@ -69,8 +70,9 @@ fi
 
 if [[ "$PUBLIC_CHECK" == "true" ]]; then
   echo "[5/5] Checking public HTTPS endpoints..."
-  wait_http_ok "Public API" "${SMOKE_API_URL:-https://fastconnect.in/healthz}" 10
-  wait_http_ok "Public App" "${SMOKE_APP_URL:-https://fastconnect.in/}" 10
+  wait_http_ok "Public Site" "${SMOKE_SITE_URL:-https://fastconnect.in/}" 10
+  wait_http_ok "Public API" "${SMOKE_API_URL:-https://api.fastconnect.in/healthz}" 10
+  wait_http_ok "Public App" "${SMOKE_APP_URL:-https://app.fastconnect.in/}" 10
   wait_http_ok "Public Webmail" "${SMOKE_MAIL_URL:-https://mail.fastconnect.in/}" 10
 else
   echo "[5/5] Public HTTPS check skipped (PUBLIC_CHECK=${PUBLIC_CHECK})"

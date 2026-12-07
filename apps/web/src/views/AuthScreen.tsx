@@ -1,11 +1,12 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Button, Card, Input } from '@mail/ui';
 import { MailCheck } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { type AuthUser, api, setStoredTokens } from '../lib/api.js';
+import type { AuthMode } from '../lib/authRoute.js';
 
 const loginSchema = z.object({
   email: z.string().trim().email('Enter a valid email address'),
@@ -21,9 +22,23 @@ const registerSchema = z.object({
 
 type RegisterValues = z.infer<typeof registerSchema>;
 
-export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => void }) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+export interface AuthScreenProps {
+  onAuthenticated: (user: AuthUser) => void;
+  initialMode?: AuthMode;
+  onModeChange?: (mode: AuthMode) => void;
+}
+
+export function AuthScreen({
+  onAuthenticated,
+  initialMode = 'login',
+  onModeChange,
+}: AuthScreenProps) {
+  const [mode, setMode] = useState<AuthMode>(initialMode);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
 
   const form = useForm<RegisterValues>({
     resolver: zodResolver(mode === 'register' ? registerSchema : loginSchema),
@@ -35,9 +50,10 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUs
     },
   });
 
-  const switchMode = (next: 'login' | 'register') => {
+  const switchMode = (next: AuthMode) => {
     setMode(next);
     form.clearErrors();
+    onModeChange?.(next);
   };
 
   const onSubmit = async (values: RegisterValues) => {
@@ -167,6 +183,23 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUs
                 : 'Sign In'}
           </Button>
         </form>
+
+        <div className="mt-5 space-y-2 border-t border-[var(--color-border)] pt-4 text-center text-[11px] text-[var(--color-text-muted)]">
+          {mode === 'login' && (
+            <p>
+              Forgot your password? Self-service password reset is not enabled yet — contact your
+              organization administrator for credential recovery.
+            </p>
+          )}
+          <p>
+            <a
+              href="https://fastconnect.in"
+              className="font-medium text-[var(--color-text)] underline-offset-4 hover:underline"
+            >
+              Back to fastconnect.in
+            </a>
+          </p>
+        </div>
       </Card>
     </div>
   );
