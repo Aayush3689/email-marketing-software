@@ -23,6 +23,7 @@
   /* FastConnect Design System Tokens */
   --sidebar-width: 248px;
   --sidebar-collapsed-width: 72px;
+  --header-height: 64px;
   --page-max-width: 1480px;
   --card-radius: 12px;
   --control-height: 40px;
@@ -55,10 +56,17 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+.fc-brand-title {
+  font-size: 1.25rem;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
 .fc-page-title {
   font-size: 1.625rem;
-  line-height: 1.25;
-  font-weight: 700;
+  line-height: 1.2;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 

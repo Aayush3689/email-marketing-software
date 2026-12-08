@@ -191,12 +191,12 @@ function DashboardShell() {
     <div className="flex min-h-screen flex-col md:flex-row bg-[var(--color-bg)] text-[var(--color-text)]">
       {/* Mobile Header */}
       {!fullScreen && (
-      <header className="flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3.5 md:hidden">
-        <div className="flex items-center gap-2.5 text-base font-bold tracking-tight">
-          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--color-brand)] text-white">
+      <header className="flex h-16 items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 md:hidden">
+        <div className="flex items-center gap-2.5 text-[var(--color-text)]">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--color-brand)] text-white shadow-xs">
             <MailCheck className="h-4 w-4" />
           </div>
-          <span>FastConnect</span>
+          <span className="fc-brand-title">FastConnect</span>
         </div>
         <Button
           variant="ghost"
@@ -216,31 +216,31 @@ function DashboardShell() {
           mobileNavOpen ? 'flex' : 'hidden'
         } relative z-20 w-full ${
           sidebarCollapsed ? 'md:w-[72px]' : 'md:w-[248px]'
-        } md:sticky md:top-0 md:h-screen md:overflow-y-auto shrink-0 flex-col justify-between border-b md:border-b-0 border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-4 transition-[width] duration-200 md:flex`}
+        } md:sticky md:top-0 md:h-screen md:overflow-y-auto shrink-0 flex-col justify-between border-b md:border-b-0 border-[var(--color-border)] bg-[var(--color-bg)] px-3 pb-4 pt-3 md:pt-2.5 transition-[width] duration-200 md:flex`}
       >
         <div className="space-y-3.5">
-          {/* Top Brand + Collapse Row */}
+          {/* Top Brand + Collapse Row — aligned with Main Sheet Header */}
           <div
-            className={`flex items-center ${
+            className={`hidden h-16 items-center border-b border-[var(--color-border)] md:flex ${
               sidebarCollapsed ? 'justify-center' : 'justify-between px-1.5'
             }`}
           >
             {!sidebarCollapsed && (
               <NavLink
                 to="/"
-                className="flex items-center gap-2 text-[16px] font-bold tracking-tight text-[var(--color-text)]"
+                className="flex items-center gap-2.5 text-[var(--color-text)]"
               >
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--color-brand)] text-white shadow-xs">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-brand)] text-white shadow-xs">
                   <MailCheck className="h-4 w-4" />
                 </div>
-                <span>FastConnect</span>
+                <span className="fc-brand-title">FastConnect</span>
               </NavLink>
             )}
             <button
               type="button"
               onClick={() => setSidebarCollapsed((c) => !c)}
               aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              className="hidden h-8 w-8 items-center justify-center rounded-lg border border-transparent text-[var(--color-text-muted)] transition-colors hover:border-[var(--color-border)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] md:inline-flex cursor-pointer"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--color-text-muted)] transition-colors hover:border-[var(--color-border)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] cursor-pointer"
             >
               {sidebarCollapsed ? (
                 <PanelLeftOpen className="h-4 w-4" />
@@ -425,7 +425,7 @@ function DashboardShell() {
           }
         >
           {!fullScreen && (
-            <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--color-border)] px-5 py-4 sm:px-7 lg:px-8 lg:py-5">
+            <header className="flex min-h-[63px] flex-wrap items-center justify-between gap-4 border-b border-[var(--color-border)] px-5 py-3 sm:px-7 lg:px-8">
               <h1 className="fc-page-title text-[var(--color-text)]">
                 {(() => {
                   const p = location.pathname;
