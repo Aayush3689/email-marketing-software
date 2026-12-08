@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { AppSurface, OrganizationRole, PlatformRole } from '@mail/shared-types';
 import { emailAddressSchema } from '@mail/validation';
 import { Router } from 'express';
@@ -40,6 +40,15 @@ export interface SessionRecord {
   revokedAt: number | null;
 }
 
+export interface PasswordResetTokenRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: number;
+  usedAt: number | null;
+  createdAt: number;
+}
+
 export interface AuthStore {
   findUserByEmail(email: string): Promise<UserAccount | null>;
   findUserById(userId: string): Promise<UserAccount | null>;
@@ -65,11 +74,16 @@ export interface AuthStore {
   revokeSession(sessionId: string): Promise<void>;
   revokeFamily(familyId: string): Promise<void>;
   revokeUserSessions?(userId: string): Promise<number>;
+  createPasswordResetToken?(record: PasswordResetTokenRecord): Promise<void>;
+  findPasswordResetTokenByHash?(tokenHash: string): Promise<PasswordResetTokenRecord | null>;
+  consumePasswordResetToken?(tokenId: string): Promise<boolean>;
+  invalidateUserPasswordResetTokens?(userId: string): Promise<void>;
 }
 
 export class InMemoryAuthStore implements AuthStore {
   private readonly users = new Map<string, UserAccount>();
   private readonly sessions = new Map<string, SessionRecord>();
+  private readonly resetTokens = new Map<string, PasswordResetTokenRecord>();
 
   seedUser(user: UserAccount): void {
     this.users.set(user.id, user);
@@ -170,6 +184,32 @@ export class InMemoryAuthStore implements AuthStore {
     }
     return count;
   }
+
+  async createPasswordResetToken(record: PasswordResetTokenRecord): Promise<void> {
+    this.resetTokens.set(record.id, { ...record });
+  }
+
+  async findPasswordResetTokenByHash(tokenHash: string): Promise<PasswordResetTokenRecord | null> {
+    return [...this.resetTokens.values()].find((r) => r.tokenHash === tokenHash) ?? null;
+  }
+
+  async consumePasswordResetToken(tokenId: string): Promise<boolean> {
+    const rec = this.resetTokens.get(tokenId);
+    if (!rec || rec.usedAt !== null || rec.expiresAt <= Date.now()) {
+      return false;
+    }
+    rec.usedAt = Date.now();
+    return true;
+  }
+
+  async invalidateUserPasswordResetTokens(userId: string): Promise<void> {
+    const now = Date.now();
+    for (const rec of this.resetTokens.values()) {
+      if (rec.userId === userId && rec.usedAt === null) {
+        rec.usedAt = now;
+      }
+    }
+  }
 }
 
 const registerSchema = z.object({
@@ -199,9 +239,30 @@ const refreshSchema = z.object({
   refreshToken: z.string().min(20),
 });
 
+const forgotPasswordSchema = z.object({
+  email: emailAddressSchema,
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().trim().min(10, 'Enter a valid reset token').max(512),
+  newPassword: z
+    .string()
+    .min(10, 'Password must be at least 10 characters long')
+    .max(128, 'Password must be 128 characters or fewer'),
+});
+
+const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
+
 export function createAuthRouter(deps: {
   store: AuthStore;
   jwtSecret: string;
+  appPublicBaseUrl?: string;
+  sendPasswordResetEmail?: (input: {
+    user: UserAccount;
+    resetToken: string;
+    expiresAt: number;
+    resetUrl: string;
+  }) => Promise<void>;
 }): Router {
   const router = Router();
   const loginFailures = new Map<string, { count: number; lockedUntil: number }>();
@@ -395,6 +456,108 @@ export function createAuthRouter(deps: {
     );
 
     res.json({ accessToken, refreshToken: nextRefresh.raw });
+  });
+
+  router.post('/auth/forgot-password', async (req, res) => {
+    const parsed = forgotPasswordSchema.parse(req.body);
+    const genericMessage =
+      'If an account exists for that email address, we have sent password reset instructions.';
+
+    if (!deps.store.createPasswordResetToken) {
+      res.status(200).json({ ok: true, message: genericMessage });
+      return;
+    }
+
+    const user = await deps.store.findUserByEmail(parsed.email);
+    if (user && user.status === 'active') {
+      await deps.store.invalidateUserPasswordResetTokens?.(user.id);
+
+      const rawToken = randomBytes(32).toString('base64url');
+      const now = Date.now();
+      const expiresAt = now + PASSWORD_RESET_TTL_MS;
+      await deps.store.createPasswordResetToken({
+        id: uuidv7(),
+        userId: user.id,
+        tokenHash: hashTokenSha256(rawToken),
+        expiresAt,
+        usedAt: null,
+        createdAt: now,
+      });
+
+      const base = (deps.appPublicBaseUrl || 'http://localhost:5173').replace(/\/+$/, '');
+      const resetUrl = `${base}/reset-password?token=${encodeURIComponent(rawToken)}`;
+
+      if (deps.sendPasswordResetEmail) {
+        try {
+          await deps.sendPasswordResetEmail({
+            user,
+            resetToken: rawToken,
+            expiresAt,
+            resetUrl,
+          });
+        } catch {
+          // Best-effort delivery; never expose email/SMTP state or user existence.
+        }
+      }
+    }
+
+    res.status(200).json({ ok: true, message: genericMessage });
+  });
+
+  router.post('/auth/reset-password', async (req, res) => {
+    const parsed = resetPasswordSchema.parse(req.body);
+
+    if (
+      !deps.store.findPasswordResetTokenByHash ||
+      !deps.store.consumePasswordResetToken ||
+      !deps.store.updateUser
+    ) {
+      throw new AppError(501, 'NOT_IMPLEMENTED', 'Password reset is not supported by this auth store');
+    }
+
+    const record = await deps.store.findPasswordResetTokenByHash(hashTokenSha256(parsed.token));
+    if (!record || record.usedAt !== null || record.expiresAt <= Date.now()) {
+      throw new AppError(
+        400,
+        'INVALID_OR_EXPIRED_RESET_TOKEN',
+        'Reset token is invalid or has expired'
+      );
+    }
+
+    const user = await deps.store.findUserById(record.userId);
+    if (!user || user.status !== 'active') {
+      throw new AppError(
+        400,
+        'INVALID_OR_EXPIRED_RESET_TOKEN',
+        'Reset token is invalid or has expired'
+      );
+    }
+
+    const consumed = await deps.store.consumePasswordResetToken(record.id);
+    if (!consumed) {
+      throw new AppError(
+        400,
+        'INVALID_OR_EXPIRED_RESET_TOKEN',
+        'Reset token is invalid or has expired'
+      );
+    }
+
+    const passwordHash = await hashPasswordArgon2id(parsed.newPassword);
+    await deps.store.updateUser(user.id, { passwordHash });
+    await deps.store.invalidateUserPasswordResetTokens?.(user.id);
+    await deps.store.revokeUserSessions?.(user.id);
+
+    const emailSuffix = `:${user.email.toLowerCase()}`;
+    for (const key of loginFailures.keys()) {
+      if (key.endsWith(emailSuffix)) {
+        loginFailures.delete(key);
+      }
+    }
+
+    res.status(200).json({
+      ok: true,
+      message: 'Password updated successfully. You can now sign in with your new password.',
+    });
   });
 
   router.get('/auth/me', requireAuth(deps.jwtSecret), async (req, res) => {

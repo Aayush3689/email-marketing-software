@@ -12,7 +12,7 @@ import {
   createPublicTrackingRouter,
   InMemoryAnalyticsStore,
 } from './routes/analytics.js';
-import { type AuthStore, createAuthRouter } from './routes/auth.js';
+import { type AuthStore, createAuthRouter, type UserAccount } from './routes/auth.js';
 import { type CampaignRecord, createMarketingRouter, type MarketingStore } from './routes/campaigns.js';
 import { createMarketingPlatformRouter } from './routes/marketing-platform.js';
 import {
@@ -101,6 +101,12 @@ export interface AppDependencies {
     store: EmailSubmissionStore;
     spool: SpoolWriter;
   };
+  onPasswordResetRequested?: (input: {
+    user: UserAccount;
+    resetToken: string;
+    expiresAt: number;
+    resetUrl: string;
+  }) => Promise<void> | void;
 }
 
 export function createApp(deps: AppDependencies): Express {
@@ -165,8 +171,96 @@ export function createApp(deps: AppDependencies): Express {
     deps.developerStore ??
     (deps.credentialsStore ? new InMemoryDeveloperStore(deps.credentialsStore) : undefined);
 
+  const appPublicBaseUrl =
+    deps.dnsPublicAppUrl ||
+    deps.corsOrigins[0] ||
+    deps.publicBaseUrl ||
+    process.env.PUBLIC_APP_URL ||
+    'http://localhost:5173';
+
   if (deps.jwtSecret && deps.authStore) {
-    app.use('/v1', createAuthRouter({ store: deps.authStore, jwtSecret: deps.jwtSecret }));
+    app.use(
+      '/v1',
+      createAuthRouter({
+        store: deps.authStore,
+        jwtSecret: deps.jwtSecret,
+        appPublicBaseUrl,
+        sendPasswordResetEmail: async (input) => {
+          if (deps.onPasswordResetRequested) {
+            await deps.onPasswordResetRequested(input);
+          }
+
+          if (!deps.emails || !deps.domainStore || !input.user.orgId) {
+            deps.logger.info('Password reset token issued', { userId: input.user.id });
+            return;
+          }
+
+          const orgDomains = await deps.domainStore.listDomains(input.user.orgId);
+          const readyDomain = orgDomains.find(
+            (d) => Boolean(d.ownershipVerifiedAt) && d.sendingEnabled && !d.isSuspended
+          );
+          if (!readyDomain) {
+            deps.logger.info('Password reset requested without verified org domain', {
+              userId: input.user.id,
+            });
+            return;
+          }
+
+          const escapeHtml = (value: string) =>
+            value
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;');
+          const fromAddr = `security@${readyDomain.domainName}`;
+          const subject = 'Reset your FastConnect password';
+          const html = [
+            `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;color:#1E2220">`,
+            `<h2 style="margin-bottom:12px">Reset your FastConnect password</h2>`,
+            `<p>Hi ${escapeHtml(input.user.fullName)},</p>`,
+            `<p>We received a request to reset the password for <strong>${escapeHtml(input.user.email)}</strong>. This reset token expires in 30 minutes.</p>`,
+            `<p style="margin:20px 0"><a href="${escapeHtml(input.resetUrl)}" style="display:inline-block;background:#0E6B53;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">Reset Password</a></p>`,
+            `<p>Or paste this reset token on the login screen:</p>`,
+            `<pre style="background:#FAF8F4;border:1px solid #DCD6C8;padding:10px 12px;border-radius:6px;word-break:break-all">${escapeHtml(input.resetToken)}</pre>`,
+            `<p style="font-size:12px;color:#5C6460">If you did not request a password reset, you can safely ignore this email.</p>`,
+            `</div>`,
+          ].join('');
+          const text = [
+            `Reset your FastConnect password`,
+            ``,
+            `Hi ${input.user.fullName},`,
+            `We received a request to reset the password for ${input.user.email}. This token expires in 30 minutes.`,
+            ``,
+            `Open link: ${input.resetUrl}`,
+            `Reset token: ${input.resetToken}`,
+            ``,
+            `If you did not request this, you can safely ignore this email.`,
+          ].join('\n');
+
+          const mime = buildBasicRfc5322Mime({
+            from: `FastConnect Security <${fromAddr}>`,
+            to: [input.user.email],
+            subject,
+            html,
+            text,
+          });
+          const spooled = await deps.emails.spool.writeMime(input.user.orgId, mime);
+          await deps.emails.store.submitTransactionalEmail({
+            organizationId: input.user.orgId,
+            domainId: readyDomain.id,
+            from: fromAddr,
+            envelopeFrom: readyDomain.customReturnPathDomain
+              ? `bounces@${readyDomain.customReturnPathDomain}`
+              : fromAddr,
+            recipients: [input.user.email],
+            subject,
+            bodyStorageKey: spooled.storageKey,
+            sizeBytes: spooled.sizeBytes,
+          });
+          deps.logger.info('Password reset email queued for delivery', { userId: input.user.id });
+        },
+      })
+    );
   }
   if (deps.jwtSecret && deps.domainStore) {
     app.use(

@@ -25,7 +25,12 @@ import {
   type SubscriptionRecord,
   type TrackingTokenRecord,
 } from '../routes/analytics.js';
-import type { AuthStore, SessionRecord, UserAccount } from '../routes/auth.js';
+import type {
+  AuthStore,
+  PasswordResetTokenRecord,
+  SessionRecord,
+  UserAccount,
+} from '../routes/auth.js';
 import type {
   CampaignRecord,
   ContactRecord,
@@ -388,6 +393,57 @@ export class PgAuthStore implements AuthStore {
       [userId]
     );
     return res.rowCount ?? 0;
+  }
+
+  async createPasswordResetToken(record: PasswordResetTokenRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, to_timestamp($4 / 1000.0))`,
+      [record.id, record.userId, record.tokenHash, record.expiresAt]
+    );
+  }
+
+  async findPasswordResetTokenByHash(tokenHash: string): Promise<PasswordResetTokenRecord | null> {
+    const res = await this.pool.query(
+      `SELECT id::text, user_id::text, token_hash,
+              EXTRACT(EPOCH FROM expires_at) * 1000 AS expires_ms,
+              EXTRACT(EPOCH FROM used_at) * 1000 AS used_ms,
+              EXTRACT(EPOCH FROM created_at) * 1000 AS created_ms
+         FROM password_reset_tokens
+        WHERE token_hash = $1
+        LIMIT 1`,
+      [tokenHash]
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      id: r.id,
+      userId: r.user_id,
+      tokenHash: r.token_hash,
+      expiresAt: Math.round(Number(r.expires_ms)),
+      usedAt: r.used_ms ? Math.round(Number(r.used_ms)) : null,
+      createdAt: Math.round(Number(r.created_ms)),
+    };
+  }
+
+  async consumePasswordResetToken(tokenId: string): Promise<boolean> {
+    const res = await this.pool.query(
+      `UPDATE password_reset_tokens
+          SET used_at = NOW()
+        WHERE id = $1 AND used_at IS NULL AND expires_at > NOW()
+      RETURNING id::text`,
+      [tokenId]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async invalidateUserPasswordResetTokens(userId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE password_reset_tokens
+          SET used_at = COALESCE(used_at, NOW())
+        WHERE user_id = $1 AND used_at IS NULL`,
+      [userId]
+    );
   }
 }
 
