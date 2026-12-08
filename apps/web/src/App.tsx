@@ -134,7 +134,7 @@ function DashboardShell() {
       <header className="flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 md:hidden">
         <div className="flex items-center gap-2 text-sm font-semibold">
           <MailCheck className="h-4 w-4 text-[var(--color-brand)]" />
-          <span>MailForge</span>
+          <span>FastConnect</span>
         </div>
         <Button variant="ghost" size="icon" onClick={() => setMobileNavOpen((v) => !v)} aria-label="Toggle navigation">
           {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
