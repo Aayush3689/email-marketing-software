@@ -213,10 +213,10 @@ function DashboardShell() {
         className={`${
           mobileNavOpen ? 'flex' : 'hidden'
         } relative z-20 w-full ${
-          sidebarCollapsed ? 'md:w-[76px]' : 'md:w-[272px]'
-        } md:sticky md:top-0 md:h-screen md:overflow-y-auto shrink-0 flex-col justify-between border-b md:border-b-0 border-[var(--color-border)] bg-[var(--color-bg)] px-3.5 py-4 transition-[width] duration-200 md:flex`}
+          sidebarCollapsed ? 'md:w-[72px]' : 'md:w-[248px]'
+        } md:sticky md:top-0 md:h-screen md:overflow-y-auto shrink-0 flex-col justify-between border-b md:border-b-0 border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-4 transition-[width] duration-200 md:flex`}
       >
-        <div className="space-y-4">
+        <div className="space-y-3.5">
           {/* Top Brand + Collapse Row */}
           <div
             className={`flex items-center ${
@@ -226,9 +226,9 @@ function DashboardShell() {
             {!sidebarCollapsed && (
               <NavLink
                 to="/"
-                className="flex items-center gap-2.5 text-[18px] font-bold tracking-tight text-[var(--color-text)]"
+                className="flex items-center gap-2 text-[16px] font-bold tracking-tight text-[var(--color-text)]"
               >
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--color-brand)] text-white shadow-xs">
+                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--color-brand)] text-white shadow-xs">
                   <MailCheck className="h-4 w-4" />
                 </div>
                 <span>FastConnect</span>
@@ -256,17 +256,17 @@ function DashboardShell() {
                 setSearchQuery('');
                 setSearchOpen(true);
               }}
-              className="flex w-full items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-[14px] text-[var(--color-text-muted)] transition-colors hover:border-[var(--color-border-strong)] hover:text-[var(--color-text)] cursor-pointer"
+              className="flex w-full items-center justify-between rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-2 text-[13px] text-[var(--color-text-muted)] transition-colors hover:border-[var(--color-border-strong)] hover:text-[var(--color-text)] cursor-pointer"
             >
-              <span className="flex items-center gap-2.5 truncate">
-                <Search className="h-4 w-4 shrink-0" />
-                <span className="truncate">Search FastConnect</span>
+              <span className="flex items-center gap-2 truncate">
+                <Search className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Search...</span>
               </span>
               <span className="flex items-center gap-1 shrink-0">
-                <kbd className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
+                <kbd className="rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
                   Ctrl
                 </kbd>
-                <kbd className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
+                <kbd className="rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
                   K
                 </kbd>
               </span>
@@ -279,7 +279,7 @@ function DashboardShell() {
                 setSearchOpen(true);
               }}
               aria-label="Search FastConnect"
-              className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-muted)] transition-colors hover:text-[var(--color-text)] cursor-pointer"
+              className="mx-auto flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] transition-colors hover:text-[var(--color-text)] cursor-pointer"
             >
               <Search className="h-4 w-4" />
             </button>
@@ -298,15 +298,15 @@ function DashboardShell() {
                   onClick={() => setMobileNavOpen(false)}
                   className={({ isActive }) =>
                     `flex items-center ${
-                      sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3'
-                    } rounded-xl py-2.5 text-[15px] transition-colors ${
+                      sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5'
+                    } rounded-lg py-2 text-[14px] leading-5 transition-colors ${
                       isActive
                         ? 'bg-[var(--color-surface-muted)] font-semibold text-[var(--color-text)]'
                         : 'font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]/60 hover:text-[var(--color-text)]'
                     }`
                   }
                 >
-                  <Icon className="h-[18px] w-[18px] shrink-0" />
+                  <Icon className="h-[17px] w-[17px] shrink-0" />
                   {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                 </NavLink>
               );
@@ -315,15 +315,15 @@ function DashboardShell() {
         </div>
 
         {/* Bottom Pinned Utilities & Profile Card */}
-        <div className="space-y-2.5 pt-4">
+        <div className="space-y-2 pt-4">
           <NavLink
             to="/settings"
             title={sidebarCollapsed ? 'Settings' : undefined}
             onClick={() => setMobileNavOpen(false)}
             className={({ isActive }) =>
               `flex items-center ${
-                sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3'
-              } rounded-xl py-2.5 text-[15px] transition-colors ${
+                sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5'
+              } rounded-lg py-2 text-[14px] leading-5 transition-colors ${
                 isActive ||
                 ['/domains', '/mailboxes', '/credentials', '/webhooks', '/billing'].some((prefix) =>
                   location.pathname.startsWith(prefix)
@@ -333,26 +333,26 @@ function DashboardShell() {
               }`
             }
           >
-            <SettingsIcon className="h-[18px] w-[18px] shrink-0" />
+            <SettingsIcon className="h-[17px] w-[17px] shrink-0" />
             {!sidebarCollapsed && <span>Settings</span>}
           </NavLink>
 
           {!sidebarCollapsed && (
-            <div className="flex items-center justify-between gap-1 px-1">
+            <div className="flex items-center justify-between gap-1 px-0.5">
               <button
                 type="button"
                 onClick={() => setDark((d) => !d)}
-                className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] cursor-pointer"
               >
-                {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
                 {dark ? 'Light' : 'Dark'}
               </button>
               <button
                 type="button"
                 onClick={handleLogout}
-                className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] cursor-pointer"
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-3.5 w-3.5" />
                 Sign out
               </button>
             </div>
@@ -362,7 +362,7 @@ function DashboardShell() {
             <NavLink
               to="/billing"
               onClick={() => setMobileNavOpen(false)}
-              className="flex w-full items-center justify-center rounded-xl bg-[var(--color-brand)] px-3 py-2.5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+              className="flex w-full items-center justify-center rounded-lg bg-[var(--color-brand)] px-3 py-2 text-[13.5px] font-medium text-white transition-opacity hover:opacity-90"
             >
               Upgrade plan
             </NavLink>
@@ -375,7 +375,7 @@ function DashboardShell() {
               onClick={() => setMobileNavOpen(false)}
               className={({ isActive }) =>
                 `flex items-center ${
-                  sidebarCollapsed ? 'justify-center p-2' : 'justify-between gap-2.5 px-3 py-2.5'
+                  sidebarCollapsed ? 'justify-center p-2' : 'justify-between gap-2 px-2.5 py-2'
                 } rounded-xl border transition-colors ${
                   isActive
                     ? 'border-[var(--color-brand)] bg-[var(--color-surface-muted)]'
@@ -384,15 +384,15 @@ function DashboardShell() {
               }
             >
               <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-brand-soft)] text-xs font-bold text-[var(--color-brand)]">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-brand-soft)] text-xs font-semibold text-[var(--color-brand)]">
                   {getInitials(activeUser.fullName)}
                 </div>
                 {!sidebarCollapsed && (
                   <div className="min-w-0">
-                    <div className="truncate text-[14px] font-semibold text-[var(--color-text)]">
+                    <div className="truncate text-[13.5px] font-medium text-[var(--color-text)]">
                       {activeUser.fullName}
                     </div>
-                    <div className="truncate text-[11px] text-[var(--color-text-muted)]">
+                    <div className="truncate text-xs text-[var(--color-text-muted)]">
                       {activeUser.email}
                     </div>
                   </div>
@@ -423,8 +423,8 @@ function DashboardShell() {
           }
         >
           {!fullScreen && (
-            <header className="flex items-center justify-between gap-4 border-b border-[var(--color-border)] px-6 py-4">
-              <h1 className="text-[18px] font-semibold tracking-tight text-[var(--color-text)]">
+            <header className="flex items-center justify-between gap-4 border-b border-[var(--color-border)] px-5 py-4 sm:px-7 lg:px-8 lg:py-5">
+              <h1 className="fc-page-title text-[var(--color-text)]">
                 {(() => {
                   const p = location.pathname;
                   if (p === '/') return activeUser ? `Welcome back, ${activeUser.fullName}` : 'Dashboard';
@@ -443,8 +443,8 @@ function DashboardShell() {
             </header>
           )}
 
-          <div className={fullScreen ? 'flex-1' : 'flex-1 p-5 md:p-7'}>
-            <div className={fullScreen ? 'h-full' : 'mx-auto max-w-6xl'}>
+          <div className={fullScreen ? 'flex-1' : 'flex-1 px-5 py-5 sm:px-7 lg:px-8 lg:py-6'}>
+            <div className={fullScreen ? 'h-full' : 'mx-auto w-full max-w-[1480px]'}>
               <Routes>
                 <Route path="/" element={<OverviewView />} />
                 <Route path="/domains" element={<DomainsView />} />

@@ -577,15 +577,15 @@ export function BroadcastComposerWorkspace({
       </div>
 
       {/* Main Step Body */}
-      <div className="flex-1 px-5 py-6">
+      <div className="flex-1 px-5 py-6 sm:px-7 lg:px-8">
         {currentStep === 1 ? (
           /* STEP 1: CLEAN TWO-COLUMN COMPOSE CANVAS (MATCHING KIT SCREENSHOT) */
-          <div className="mx-auto grid max-w-6xl gap-6 lg:grid-cols-[1fr_320px]">
+          <div className="mx-auto grid max-w-[1480px] gap-6 lg:grid-cols-[1fr_340px]">
             {/* Left Main Canvas */}
-            <div className="space-y-4">
-              <Card className="p-5 space-y-3">
+            <div className="space-y-5">
+              <Card className="p-5 sm:p-6 space-y-3.5">
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[var(--color-text-muted)]">
+                  <label className="mb-1.5 block fc-label text-[var(--color-text-muted)]">
                     Subject Line
                   </label>
                   <Input
@@ -599,13 +599,13 @@ export function BroadcastComposerWorkspace({
                       });
                     }}
                     placeholder="Write your email subject line..."
-                    className="h-11 text-base font-medium"
+                    className="h-11 text-[15px] font-medium"
                   />
                 </div>
 
                 {showPreviewTextInput ? (
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
+                    <label className="mb-1.5 block fc-label text-[var(--color-text-muted)]">
                       Preview Text
                     </label>
                     <Input
@@ -618,14 +618,15 @@ export function BroadcastComposerWorkspace({
                   <button
                     type="button"
                     onClick={() => setShowPreviewTextInput(true)}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
                   >
-                    <Plus className="h-3.5 w-3.5" /> Add preview text
+                    <Plus className="h-4 w-4" /> Add preview text
                   </button>
                 )}
               </Card>
 
               <VisualEmailEditor
+                hideHeaderFields
                 subject={draft.subject}
                 previewText={draft.previewText}
                 blocks={draft.blocks}
@@ -645,15 +646,15 @@ export function BroadcastComposerWorkspace({
 
             {/* Right Clean Inspector Sidebar (Email -> Template + Sender) */}
             <div className="space-y-4">
-              <Card className="p-4 space-y-4">
-                <div className="border-b border-[var(--color-border)] pb-2.5 text-sm font-semibold text-[var(--color-text)]">
+              <Card className="p-5 space-y-4">
+                <div className="border-b border-[var(--color-border)] pb-3 fc-card-title text-[var(--color-text)]">
                   Email
                 </div>
 
                 {/* Template Picker Widget */}
                 <div className="space-y-2.5">
-                  <div className="text-xs font-medium text-[var(--color-text-muted)]">Template</div>
-                  <div className="flex items-start gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 p-2.5">
+                  <div className="fc-label text-[var(--color-text-muted)]">Template</div>
+                  <div className="flex items-start gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 p-3">
                     <div className="w-20 shrink-0">
                       <TemplateThumbnail
                         htmlBody={draft.htmlBody || '<p></p>'}
@@ -662,7 +663,7 @@ export function BroadcastComposerWorkspace({
                       />
                     </div>
                     <div className="min-w-0 flex-1 space-y-2">
-                      <div className="truncate text-xs font-semibold text-[var(--color-text)]">
+                      <div className="truncate text-[13px] font-semibold text-[var(--color-text)]">
                         {selectedTemplateLabel}
                       </div>
                       <Button
@@ -729,12 +730,12 @@ export function BroadcastComposerWorkspace({
           </div>
         ) : (
           /* STEP 2: PUBLISH BROADCAST (SEND EMAIL ONLY — MATCHING SCREENSHOTS) */
-          <div className="mx-auto max-w-2xl space-y-6 py-2">
+          <div className="mx-auto max-w-3xl space-y-6 py-2">
             <div className="text-center">
-              <h2 className="text-2xl font-bold tracking-tight text-[var(--color-text)]">
+              <h2 className="fc-page-title text-[var(--color-text)]">
                 Publish Broadcast
               </h2>
-              <p className="mt-1 text-sm text-[var(--color-text-muted)]">
+              <p className="mt-1.5 text-[15px] text-[var(--color-text-muted)]">
                 Review sender identity and choose who should receive this email
               </p>
             </div>

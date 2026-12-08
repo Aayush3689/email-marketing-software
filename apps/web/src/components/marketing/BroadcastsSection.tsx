@@ -348,7 +348,7 @@ export function BroadcastsSection({
           )}
         </div>
 
-        <div className="grid gap-6 md:grid-cols-[200px_1fr]">
+        <div className="grid gap-6 md:grid-cols-[224px_1fr]">
           <div className="space-y-1">
             {[
               { id: 'all' as const, label: 'All templates' },
@@ -359,10 +359,10 @@ export function BroadcastsSection({
                 key={item.id}
                 type="button"
                 onClick={() => setTemplateFilter(item.id)}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors cursor-pointer ${
+                className={`flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-sm transition-colors cursor-pointer ${
                   templateFilter === item.id
                     ? 'bg-[var(--color-surface-muted)] font-semibold text-[var(--color-text)]'
-                    : 'text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]/60 hover:text-[var(--color-text)]'
+                    : 'font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]/60 hover:text-[var(--color-text)]'
                 }`}
               >
                 <span>{item.label}</span>
@@ -372,11 +372,11 @@ export function BroadcastsSection({
 
           <div className="space-y-6">
             {templateFilter !== 'saved' && (
-              <div className="space-y-3">
+              <div className="space-y-3.5">
                 <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
                   Starting points
                 </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                   {BUILT_IN_STARTER_TEMPLATES.map((st) => (
                     <button
                       key={st.id}
@@ -391,13 +391,13 @@ export function BroadcastsSection({
                           textBody: st.textBody,
                         })
                       }
-                      className="group flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-left transition-all hover:border-[var(--color-brand)] hover:shadow-md cursor-pointer"
+                      className="group flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 text-left transition-all hover:border-[var(--color-brand)] hover:shadow-md cursor-pointer"
                     >
-                      <TemplateThumbnail htmlBody={st.htmlBody} title={st.name} heightClass="h-40" />
-                      <div className="mt-3 text-sm font-semibold text-[var(--color-text)] group-hover:text-[var(--color-brand)]">
+                      <TemplateThumbnail htmlBody={st.htmlBody} title={st.name} heightClass="h-52" />
+                      <div className="mt-3.5 text-[15px] font-semibold text-[var(--color-text)] group-hover:text-[var(--color-brand)]">
                         {st.name}
                       </div>
-                      <div className="mt-0.5 text-xs text-[var(--color-text-muted)] line-clamp-2">
+                      <div className="mt-1 text-[13px] text-[var(--color-text-muted)] line-clamp-2">
                         {st.description}
                       </div>
                     </button>
@@ -407,16 +407,16 @@ export function BroadcastsSection({
             )}
 
             {templateFilter !== 'starter' && (
-              <div className="space-y-3">
+              <div className="space-y-3.5">
                 <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
                   Your saved templates ({savedTemplates.length})
                 </div>
                 {savedTemplates.length === 0 ? (
-                  <Card className="p-6 text-center text-xs text-[var(--color-text-muted)]">
+                  <Card className="p-6 text-center text-sm text-[var(--color-text-muted)]">
                     No saved custom templates yet. Pick a starter point above or create reusable templates in Templates.
                   </Card>
                 ) : (
-                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                     {savedTemplates.map((t) => {
                       const ver =
                         t.versions.find((v) => v.versionNumber === t.activeVersion) ??
@@ -437,13 +437,13 @@ export function BroadcastsSection({
                               textBody: ver.textBody,
                             })
                           }
-                          className="group flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-left transition-all hover:border-[var(--color-brand)] hover:shadow-md cursor-pointer"
+                          className="group flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 text-left transition-all hover:border-[var(--color-brand)] hover:shadow-md cursor-pointer"
                         >
-                          <TemplateThumbnail htmlBody={ver.htmlBody} title={t.name} heightClass="h-40" />
-                          <div className="mt-3 text-sm font-semibold text-[var(--color-text)] group-hover:text-[var(--color-brand)]">
+                          <TemplateThumbnail htmlBody={ver.htmlBody} title={t.name} heightClass="h-52" />
+                          <div className="mt-3.5 text-[15px] font-semibold text-[var(--color-text)] group-hover:text-[var(--color-brand)]">
                             {t.name}
                           </div>
-                          <div className="mt-0.5 text-xs text-[var(--color-text-muted)] truncate">
+                          <div className="mt-1 text-[13px] text-[var(--color-text-muted)] truncate">
                             {ver.subject || t.category}
                           </div>
                         </button>
@@ -595,15 +595,15 @@ export function BroadcastsSection({
       ) : (
         <Card className="overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[var(--color-border)] bg-[var(--color-surface-muted)]/60 text-[11px] uppercase tracking-wide text-[var(--color-text-muted)]">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-[var(--color-border)] bg-[var(--color-surface-muted)]/60 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
                 <tr>
-                  <th className="px-4 py-3">Broadcast &amp; Subject</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Sending Domain</th>
-                  <th className="px-4 py-3">Audience / Sent</th>
-                  <th className="px-4 py-3">Schedule / Updated</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
+                  <th className="px-5 py-3.5">Broadcast &amp; Subject</th>
+                  <th className="px-5 py-3.5">Status</th>
+                  <th className="px-5 py-3.5">Sending Domain</th>
+                  <th className="px-5 py-3.5">Audience / Sent</th>
+                  <th className="px-5 py-3.5">Schedule / Updated</th>
+                  <th className="px-5 py-3.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--color-border)]">
@@ -612,44 +612,44 @@ export function BroadcastsSection({
                   const isEditable = c.status === 'draft' || c.status === 'scheduled' || c.status === 'paused';
                   return (
                     <tr key={c.id} className="hover:bg-[var(--color-surface-muted)]/35">
-                      <td className="px-4 py-3 max-w-xs">
+                      <td className="px-5 py-4 max-w-sm">
                         <div className="font-semibold text-[var(--color-text)] truncate">{c.name}</div>
-                        <div className="text-[11px] text-[var(--color-text-muted)] truncate">
+                        <div className="text-[13px] text-[var(--color-text-muted)] truncate mt-0.5">
                           {c.subject || '(no subject yet)'}
                         </div>
                         {c.failureReason && (
-                          <div className="text-[11px] text-[var(--color-danger)] mt-0.5">{c.failureReason}</div>
+                          <div className="text-xs text-[var(--color-danger)] mt-1">{c.failureReason}</div>
                         )}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-5 py-4">
                         <Badge tone={STATUS_BADGE[c.status]}>{c.status}</Badge>
                       </td>
-                      <td className="px-4 py-3 text-[var(--color-text-muted)]">
-                        <div>{domain?.domainName ?? c.fromEmail ?? '—'}</div>
-                        {c.fromEmail && <div className="text-[10px] font-mono">{c.fromEmail}</div>}
+                      <td className="px-5 py-4 text-[var(--color-text-muted)]">
+                        <div className="font-medium text-[var(--color-text)]">{domain?.domainName ?? c.fromEmail ?? '—'}</div>
+                        {c.fromEmail && <div className="text-xs font-mono mt-0.5">{c.fromEmail}</div>}
                         {c.senderMigrationStatus === 'needs_review' && (
                           <div className="mt-1">
                             <Badge tone="warning">Select Sender Identity</Badge>
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-[var(--color-text)]">
+                      <td className="px-5 py-4">
+                        <div className="font-semibold text-[var(--color-text)]">
                           {c.sentCount} / {c.targetCount}
                         </div>
-                        <div className="text-[10px] text-[var(--color-text-muted)]">dispatched / targeted</div>
+                        <div className="text-xs text-[var(--color-text-muted)]">dispatched / targeted</div>
                       </td>
-                      <td className="px-4 py-3 text-[var(--color-text-muted)]">
+                      <td className="px-5 py-4 text-[13px] text-[var(--color-text-muted)]">
                         {c.scheduledAt ? (
-                          <div className="inline-flex items-center gap-1">
-                            <Calendar className="h-3 w-3" />
+                          <div className="inline-flex items-center gap-1.5">
+                            <Calendar className="h-3.5 w-3.5" />
                             {new Date(c.scheduledAt).toLocaleString()}
                           </div>
                         ) : (
                           <div>Updated {new Date(c.updatedAt ?? c.createdAt).toLocaleString()}</div>
                         )}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-5 py-4">
                         <div className="flex items-center justify-end gap-1">
                           {isEditable && (
                             <Button size="sm" variant="primary" onClick={() => openEditComposer(c)}>

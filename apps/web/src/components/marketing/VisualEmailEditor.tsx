@@ -115,6 +115,7 @@ export function VisualEmailEditor({
   textBody,
   onChange,
   compact = false,
+  hideHeaderFields = false,
 }: {
   subject: string;
   previewText: string;
@@ -129,6 +130,7 @@ export function VisualEmailEditor({
     textBody?: string;
   }) => void;
   compact?: boolean;
+  hideHeaderFields?: boolean;
 }) {
   const [editorMode, setEditorMode] = useState<'blocks' | 'html' | 'text'>(
     blocks.length > 0 || !htmlBody ? 'blocks' : 'html'
@@ -267,24 +269,26 @@ export function VisualEmailEditor({
   return (
     <div className="space-y-4">
       {/* Subject & Preheader */}
-      <div className="grid gap-3 md:grid-cols-2">
-        <div>
-          <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">Subject Line</label>
-          <Input
-            value={subject}
-            onChange={(e) => onChange({ subject: e.target.value })}
-            placeholder='e.g. Welcome to our newsletter, {{firstName | fallback: "friend"}}'
-          />
+      {!hideHeaderFields && (
+        <div className="grid gap-3 md:grid-cols-2">
+          <div>
+            <label className="mb-1.5 block fc-label text-[var(--color-text-muted)]">Subject Line</label>
+            <Input
+              value={subject}
+              onChange={(e) => onChange({ subject: e.target.value })}
+              placeholder='e.g. Welcome to our newsletter, {{firstName | fallback: "friend"}}'
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block fc-label text-[var(--color-text-muted)]">Preview Text (Preheader)</label>
+            <Input
+              value={previewText}
+              onChange={(e) => onChange({ previewText: e.target.value })}
+              placeholder="Shown next to the subject line in most inboxes"
+            />
+          </div>
         </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">Preview Text (Preheader)</label>
-          <Input
-            value={previewText}
-            onChange={(e) => onChange({ previewText: e.target.value })}
-            placeholder="Shown next to the subject line in most inboxes"
-          />
-        </div>
-      </div>
+      )}
 
       {/* Mode Switcher Tabs + Personalization Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-3 py-2">

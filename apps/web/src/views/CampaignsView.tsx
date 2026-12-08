@@ -97,7 +97,7 @@ export function CampaignsView({ mode }: CampaignsViewProps) {
   };
 
   const subNavTabClass = (active: boolean) =>
-    `inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+    `inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
       active
         ? 'bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm border border-[var(--color-border)]'
         : 'border border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)]'

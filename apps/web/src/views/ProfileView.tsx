@@ -108,10 +108,10 @@ export function ProfileView({
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm text-[var(--color-text-muted)]">
+        <p className="text-[15px] text-[var(--color-text-muted)]">
           Manage your personal details, password, and workspace session preferences.
         </p>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <Button variant="secondary" size="sm" onClick={onToggleDark}>
             {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             {dark ? 'Light theme' : 'Dark theme'}
@@ -124,15 +124,15 @@ export function ProfileView({
       </div>
 
       {/* Account Summary Banner */}
-      <Card className="p-5">
+      <Card className="p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-4">
-            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--color-brand-soft)] text-lg font-bold text-[var(--color-brand)]">
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--color-brand-soft)] text-xl font-bold text-[var(--color-brand)]">
               {getInitials(user.fullName)}
             </div>
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-lg font-semibold text-[var(--color-text)]">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="truncate fc-section-title text-[var(--color-text)]">
                   {user.fullName}
                 </h2>
                 {user.orgRole && (
@@ -142,15 +142,15 @@ export function ProfileView({
                   {user.mfaEnabled ? 'MFA Enabled' : 'Password Auth'}
                 </Badge>
               </div>
-              <p className="mt-0.5 truncate text-sm text-[var(--color-text-muted)]">
+              <p className="mt-1 truncate text-sm text-[var(--color-text-muted)]">
                 {user.email}
               </p>
             </div>
           </div>
           {user.orgId && (
-            <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-3 py-2 text-xs">
-              <div className="text-[var(--color-text-muted)]">Workspace ID</div>
-              <div className="mt-0.5 font-mono font-medium text-[var(--color-text)]">
+            <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-4 py-2.5">
+              <div className="text-xs text-[var(--color-text-muted)]">Workspace ID</div>
+              <div className="mt-0.5 font-mono text-[13px] font-medium text-[var(--color-text)]">
                 {user.orgId}
               </div>
             </div>
@@ -160,11 +160,11 @@ export function ProfileView({
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Personal Information */}
-        <Card className="p-6">
+        <Card className="p-6 sm:p-7">
           <div className="mb-5">
             <div className="flex items-center gap-2">
-              <UserIcon className="h-4 w-4 text-[var(--color-brand)]" />
-              <h3 className="text-base font-semibold text-[var(--color-text)]">
+              <UserIcon className="h-5 w-5 text-[var(--color-brand)]" />
+              <h3 className="fc-card-title text-[var(--color-text)]">
                 Personal Details
               </h3>
             </div>
@@ -174,7 +174,7 @@ export function ProfileView({
           </div>
           <form onSubmit={handleSaveProfile} className="space-y-4">
               <div>
-                <label className="mb-1.5 block text-sm font-medium text-[var(--color-text)]">
+                <label className="mb-1.5 block fc-label text-[var(--color-text)]">
                   Full name
                 </label>
                 <Input
@@ -186,18 +186,18 @@ export function ProfileView({
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-medium text-[var(--color-text)]">
+                <label className="mb-1.5 block fc-label text-[var(--color-text)]">
                   Email address
                 </label>
                 <Input value={user.email} disabled className="opacity-75" />
-                <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                <p className="mt-1.5 fc-helper text-[var(--color-text-muted)]">
                   Your primary sign-in email cannot be changed here.
                 </p>
               </div>
 
               <div className="flex items-center justify-between pt-2">
-                <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-[var(--color-success)]" />
+                <span className="inline-flex items-center gap-1.5 fc-helper text-[var(--color-text-muted)]">
+                  <CheckCircle2 className="h-4 w-4 text-[var(--color-success)]" />
                   Active account
                 </span>
                 <Button
@@ -213,28 +213,28 @@ export function ProfileView({
         </Card>
 
         {/* Password & Security */}
-        <Card className="p-6">
+        <Card className="p-6 sm:p-7">
           <div className="mb-5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <KeyRound className="h-4 w-4 text-[var(--color-brand)]" />
-                <h3 className="text-base font-semibold text-[var(--color-text)]">
+                <KeyRound className="h-5 w-5 text-[var(--color-brand)]" />
+                <h3 className="fc-card-title text-[var(--color-text)]">
                   Password &amp; Security
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowPasswords((v) => !v)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
               >
                 {showPasswords ? (
                   <>
-                    <EyeOff className="h-3.5 w-3.5" />
+                    <EyeOff className="h-4 w-4" />
                     Hide
                   </>
                 ) : (
                   <>
-                    <Eye className="h-3.5 w-3.5" />
+                    <Eye className="h-4 w-4" />
                     Show
                   </>
                 )}
@@ -246,7 +246,7 @@ export function ProfileView({
           </div>
           <form onSubmit={handleSavePassword} className="space-y-4">
               <div>
-                <label className="mb-1.5 block text-sm font-medium text-[var(--color-text)]">
+                <label className="mb-1.5 block fc-label text-[var(--color-text)]">
                   Current password
                 </label>
                 <Input
@@ -258,9 +258,9 @@ export function ProfileView({
                 />
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1.5 block text-sm font-medium text-[var(--color-text)]">
+                  <label className="mb-1.5 block fc-label text-[var(--color-text)]">
                     New password
                   </label>
                   <Input
@@ -272,7 +272,7 @@ export function ProfileView({
                   />
                 </div>
                 <div>
-                  <label className="mb-1.5 block text-sm font-medium text-[var(--color-text)]">
+                  <label className="mb-1.5 block fc-label text-[var(--color-text)]">
                     Confirm new password
                   </label>
                   <Input
@@ -286,8 +286,8 @@ export function ProfileView({
               </div>
 
               <div className="flex items-center justify-between pt-2">
-                <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--color-brand)]" />
+                <span className="inline-flex items-center gap-1.5 fc-helper text-[var(--color-text-muted)]">
+                  <ShieldCheck className="h-4 w-4 text-[var(--color-brand)]" />
                   Argon2id encrypted
                 </span>
                 <Button

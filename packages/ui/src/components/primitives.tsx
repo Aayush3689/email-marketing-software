@@ -26,9 +26,9 @@ export function Button({
         variant === 'ghost' &&
           'text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)]',
         variant === 'danger' && 'bg-[var(--color-danger)] text-white hover:opacity-90',
-        size === 'sm' && 'h-8 px-2.5 text-xs',
-        size === 'md' && 'h-9 px-3.5 text-sm',
-        size === 'icon' && 'h-8 w-8 p-0',
+        size === 'sm' && 'h-[34px] px-3 text-[13px] rounded-lg',
+        size === 'md' && 'h-10 px-4 text-sm rounded-lg',
+        size === 'icon' && 'h-[34px] w-[34px] p-0 rounded-lg',
         className
       )}
       {...props}
@@ -40,7 +40,7 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
   return (
     <input
       className={cn(
-        'h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:border-[var(--color-brand)] focus:outline-none',
+        'h-10 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 text-[14px] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:border-[var(--color-brand)] focus:outline-none',
         className
       )}
       {...props}
@@ -60,7 +60,7 @@ export function Badge({
   return (
     <span
       className={cn(
-        'inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium border',
+        'inline-flex items-center rounded-md px-2.5 py-0.5 text-xs font-medium border',
         tone === 'neutral' &&
           'border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]',
         tone === 'success' && 'border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
@@ -79,7 +79,7 @@ export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        'rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]',
+        'rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]',
         className
       )}
       {...props}
