@@ -287,10 +287,6 @@ export function AuthScreen({
             <h2 className="text-2xl font-bold tracking-tight text-[#1E2220] xl:text-3xl">
               Reliable email delivery and audience control in one workspace
             </h2>
-            <p className="mt-2 text-sm leading-relaxed text-[#3F4743]">
-              Built on a TypeScript control plane, PostgreSQL event logs, Dovecot webmail, and a
-              memory-safe Rust MTA.
-            </p>
           </div>
 
           <div className="space-y-3">
