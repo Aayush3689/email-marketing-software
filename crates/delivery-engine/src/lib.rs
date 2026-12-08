@@ -351,8 +351,11 @@ where
             Ok(p) => Ok((p, storage_start.elapsed())),
             Err(err) => {
                 let msg_text = err.to_string();
-                let (state, smtp_code, enhanced_code, detail) =
-                    classify_pre_send_error(&msg_text, job.attempt_no, self.config.retry_policy.max_attempts);
+                let (state, smtp_code, enhanced_code, detail) = classify_pre_send_error(
+                    &msg_text,
+                    job.attempt_no,
+                    self.config.retry_policy.max_attempts,
+                );
                 let timing = self
                     .record_pre_send_outcome(
                         job,
@@ -874,11 +877,16 @@ fn classify_pre_send_error(
         || msg_text.contains("SENDER_ORG_")
         || msg_text.contains("CAMPAIGN_NOT_FOUND");
     if is_permanent_policy {
-        return (RecipientDeliveryState::Bounced, 554, "5.7.15", msg_text.to_string());
+        return (
+            RecipientDeliveryState::Bounced,
+            554,
+            "5.7.15",
+            msg_text.to_string(),
+        );
     }
 
-    let is_recoverable_dkim = msg_text.contains("DKIM_REQUIRED_KEY_MISSING")
-        || msg_text.contains("DKIM_SIGNING_FAILED");
+    let is_recoverable_dkim =
+        msg_text.contains("DKIM_REQUIRED_KEY_MISSING") || msg_text.contains("DKIM_SIGNING_FAILED");
     if is_recoverable_dkim {
         let cap = max_attempts.clamp(1, MAX_DKIM_RECOVERY_ATTEMPTS);
         if attempt_no >= cap {

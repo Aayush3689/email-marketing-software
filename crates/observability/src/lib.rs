@@ -235,7 +235,9 @@ fn register_dkim_metrics(
             "mta_dkim_signing_duration_seconds",
             "Duration of outbound DKIM key decryption and signing in seconds",
         )
-        .buckets(vec![0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5]),
+        .buckets(vec![
+            0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5,
+        ]),
         &["algorithm"],
     )?;
     let reloads = IntCounterVec::new(
