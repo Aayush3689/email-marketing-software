@@ -8,21 +8,28 @@ import {
   Calendar,
   Check,
   CheckCircle2,
-  ChevronLeft,
   ChevronRight,
   Clock,
   CloudOff,
   Eye,
   Loader2,
+  Mail,
+  Monitor,
+  Plus,
   RefreshCw,
   Send,
+  Smartphone,
   Users,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { api, type CampaignItem } from '../../lib/api.js';
+import { useWorkspaceLayout } from '../../lib/workspaceLayout.js';
 import { SenderIdentitySelector } from './SenderIdentitiesSection.js';
+import { BUILT_IN_STARTER_TEMPLATES } from './starterTemplates.js';
 import { TagMultiSelect, useCentralTags } from './TagSelector.js';
+import type { SelectedBroadcastTemplatePayload } from './TemplatesStudioSection.js';
+import { TemplateThumbnail } from './TemplateThumbnail.js';
 import {
   compileClientBlocks,
   DEFAULT_TEMPLATE_BLOCKS,
@@ -51,6 +58,7 @@ const STATUS_BADGE: Record<CampaignItem['status'], 'neutral' | 'brand' | 'warnin
 
 function buildInitialDraft(
   campaign: CampaignItem | null,
+  initialTemplate: SelectedBroadcastTemplatePayload | null | undefined,
   defaultVerifiedDomain?: { id: string; domainName: string; defaultSenderLocalPart?: string | null }
 ): BroadcastDraftPayload {
   if (campaign) {
@@ -82,17 +90,40 @@ function buildInitialDraft(
     };
   }
 
+  if (initialTemplate) {
+    return {
+      domainId: defaultVerifiedDomain?.id ?? '',
+      senderIdentityId: '',
+      senderMigrationStatus: 'ok',
+      templateId: initialTemplate.templateId ?? '',
+      name: initialTemplate.subject || 'New Broadcast',
+      fromName: '',
+      fromEmail: '',
+      replyTo: '',
+      subject: initialTemplate.subject || 'New Broadcast',
+      previewText: initialTemplate.previewText ?? '',
+      blocks: initialTemplate.blocks,
+      htmlBody: initialTemplate.htmlBody,
+      textBody: initialTemplate.textBody,
+      audienceSpec: { mode: 'all' },
+      deliveryChoice: 'now',
+      scheduledLocal: '',
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      wizardStep: 1,
+    };
+  }
+
   const compiled = compileClientBlocks(DEFAULT_TEMPLATE_BLOCKS);
   return {
     domainId: defaultVerifiedDomain?.id ?? '',
     senderIdentityId: '',
     senderMigrationStatus: 'ok',
     templateId: '',
-    name: '',
+    name: 'New Broadcast',
     fromName: '',
     fromEmail: '',
     replyTo: '',
-    subject: 'Newsletter update for {{firstName | fallback: "you"}}',
+    subject: 'New Broadcast',
     previewText: '',
     blocks: DEFAULT_TEMPLATE_BLOCKS,
     htmlBody: compiled.htmlBody,
@@ -107,15 +138,25 @@ function buildInitialDraft(
 
 export function BroadcastComposerWorkspace({
   initialCampaign,
+  initialTemplate,
   onBack,
   onCampaignSaved,
 }: {
   initialCampaign: CampaignItem | null;
+  initialTemplate?: SelectedBroadcastTemplatePayload | null;
   onBack: () => void;
   onCampaignSaved: (campaign: CampaignItem) => void;
 }) {
   const qc = useQueryClient();
+  const { setFullScreen } = useWorkspaceLayout();
   const { byId: tagById } = useCentralTags();
+
+  // Automatically close sidebar / enter full-screen composer mode
+  useEffect(() => {
+    setFullScreen(true);
+    return () => setFullScreen(false);
+  }, [setFullScreen]);
+
   const domainsQuery = useQuery({ queryKey: ['domains'], queryFn: () => api.listDomains() });
   const senderIdentitiesQuery = useQuery({
     queryKey: ['sender-identities'],
@@ -144,7 +185,13 @@ export function BroadcastComposerWorkspace({
   );
 
   const [draft, setDraft] = useState<BroadcastDraftPayload>(() =>
-    buildInitialDraft(initialCampaign, verifiedSendingDomains[0])
+    buildInitialDraft(initialCampaign, initialTemplate, verifiedSendingDomains[0])
+  );
+  const [selectedTemplateLabel, setSelectedTemplateLabel] = useState<string>(
+    initialTemplate?.name || 'Text only'
+  );
+  const [showPreviewTextInput, setShowPreviewTextInput] = useState(
+    Boolean(initialCampaign?.previewText || initialTemplate?.previewText)
   );
   const [recoveryCandidate, setRecoveryCandidate] = useState<BroadcastDraftPayload | null>(() => {
     const rec = readLocalDraftRecovery(initialCampaign?.id ?? null);
@@ -152,15 +199,25 @@ export function BroadcastComposerWorkspace({
     if (initialCampaign?.updatedAt && rec.serverUpdatedAt && rec.serverUpdatedAt !== initialCampaign.updatedAt) {
       return rec.draft;
     }
-    return !initialCampaign ? rec.draft : rec.draft;
+    return initialCampaign ? rec.draft : null;
   });
 
   const [activeStatus, setActiveStatus] = useState<CampaignItem['status']>(initialCampaign?.status ?? 'draft');
   const [estimateResult, setEstimateResult] = useState<{ estimate: AudienceEstimate; sample: SubscriberRecord[] } | null>(null);
   const [estimating, setEstimating] = useState(false);
+
+  // Modals (all using global AppDialog)
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
   const [testEmail, setTestEmail] = useState('');
   const [sendingTest, setSendingTest] = useState(false);
-  const [confirmSendOpen, setConfirmSendOpen] = useState(false);
+
+  const [subjectPromptOpen, setSubjectPromptOpen] = useState(false);
+  const [browseTemplatesOpen, setBrowseTemplatesOpen] = useState(false);
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [saveTemplateName, setSaveTemplateName] = useState('');
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [congratsInfo, setCongratsInfo] = useState<{ count: number; scheduledAt?: string } | null>(null);
   const [submittingAction, setSubmittingAction] = useState(false);
 
   const isLocked =
@@ -225,12 +282,14 @@ export function BroadcastComposerWorkspace({
   const updateDraft = (updater: Partial<BroadcastDraftPayload> | ((prev: BroadcastDraftPayload) => BroadcastDraftPayload)) => {
     setDraft((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+      if (!next.name.trim() && next.subject.trim()) {
+        next.name = next.subject.trim();
+      }
       scheduleAutosave(next);
       return next;
     });
   };
 
-  // Fetch audience estimate automatically whenever audienceSpec changes or step 2/4/5 opens
   useEffect(() => {
     let active = true;
     const timer = setTimeout(() => {
@@ -260,16 +319,11 @@ export function BroadcastComposerWorkspace({
       selectedIdentity.domainSendingEnabled &&
       !selectedIdentity.domainSuspended
   );
-  const selectedDomain = allDomains.find((d) => d.id === (selectedIdentity?.domainId || draft.domainId));
 
-  const step1Valid = Boolean(
-    draft.name.trim() &&
-      draft.subject.trim() &&
-      selectedIdentityReady &&
-      draft.senderMigrationStatus !== 'needs_review'
-  );
-  const step2Valid = (estimateResult?.estimate.eligibleCount ?? 1) >= 0;
-  const step3Valid = Boolean(draft.subject.trim() && draft.htmlBody.trim());
+  const composeValid = Boolean(draft.subject.trim() && draft.htmlBody.trim());
+  const publishReady = Boolean(composeValid && selectedIdentityReady && draft.senderMigrationStatus !== 'needs_review');
+
+  const currentStep: 1 | 2 = draft.wizardStep >= 2 ? 2 : 1;
 
   const handleBack = async () => {
     if (saveState === 'unsaved' || saveState === 'offline' || saveState === 'saving') {
@@ -281,6 +335,15 @@ export function BroadcastComposerWorkspace({
       // ignore
     }
     onBack();
+  };
+
+  const handleComposeContinue = () => {
+    const sub = draft.subject.trim();
+    if (!sub || sub.toLowerCase() === 'new broadcast' || sub.toLowerCase() === 'untitled broadcast') {
+      setSubjectPromptOpen(true);
+      return;
+    }
+    updateDraft({ wizardStep: 2 });
   };
 
   const handleSendTest = async () => {
@@ -297,11 +360,11 @@ export function BroadcastComposerWorkspace({
       const saved = await flushNow(false);
       const idToTest = saved?.id ?? campaignId;
       if (!idToTest) {
-        toast.error('Enter a Campaign Name and Domain to save draft before sending a test');
+        toast.error('Save draft before sending a test email');
         return;
       }
       await api.sendCampaignTest(idToTest, testEmail.trim());
-      toast.success(`Test email queued for ${testEmail.trim()} (isolated from broadcast analytics)`);
+      toast.success(`Test email queued for ${testEmail.trim()}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Test send failed');
     } finally {
@@ -309,8 +372,30 @@ export function BroadcastComposerWorkspace({
     }
   };
 
+  const saveAsTemplateMutation = useMutation({
+    mutationFn: () =>
+      api.createTemplate({
+        name: saveTemplateName.trim(),
+        category: 'newsletter',
+        subject: draft.subject || 'New Broadcast',
+        ...(draft.previewText ? { previewText: draft.previewText } : {}),
+        htmlBody: draft.htmlBody,
+        textBody: draft.textBody,
+        ...(draft.blocks.length > 0 ? { blocksJson: draft.blocks } : {}),
+      }),
+    onSuccess: (res) => {
+      toast.success(`Saved template "${res.template.name}"`);
+      setSelectedTemplateLabel(res.template.name);
+      updateDraft({ templateId: res.template.id });
+      setSaveTemplateOpen(false);
+      setSaveTemplateName('');
+      qc.invalidateQueries({ queryKey: ['templates'] });
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to save template'),
+  });
+
   const scheduleOrSendMutation = useMutation({
-    mutationFn: async (mode: 'draft' | 'now' | 'schedule') => {
+    mutationFn: async (mode: 'now' | 'schedule') => {
       if (submittingAction) throw new Error('Submission already in progress');
       setSubmittingAction(true);
       try {
@@ -325,32 +410,28 @@ export function BroadcastComposerWorkspace({
           const scheduledIso = new Date(draft.scheduledLocal).toISOString();
           const res = await api.updateCampaign(id, { scheduledAt: scheduledIso, status: 'scheduled' });
           clearLocalDraftRecovery(id);
-          return { mode, campaign: res.campaign };
+          return { mode, campaign: res.campaign, count: res.campaign.targetCount };
         }
-        if (mode === 'now') {
-          const res = await api.transitionCampaign(id, 'start');
-          clearLocalDraftRecovery(id);
-          return { mode, campaign: res.campaign, dispatchedCount: res.dispatchedCount };
-        }
-        return { mode, campaign: saved! };
+        const res = await api.transitionCampaign(id, 'start');
+        clearLocalDraftRecovery(id);
+        return {
+          mode,
+          campaign: res.campaign,
+          count: res.dispatchedCount ?? estimateResult?.estimate.eligibleCount ?? res.campaign.targetCount,
+        };
       } finally {
         setSubmittingAction(false);
       }
     },
     onSuccess: (res) => {
-      setConfirmSendOpen(false);
+      setReviewOpen(false);
       setActiveStatus(res.campaign.status);
       onCampaignSaved(res.campaign);
       qc.invalidateQueries({ queryKey: ['campaigns'] });
-      if (res.mode === 'now') {
-        toast.success(`Broadcast queued for ${res.dispatchedCount ?? res.campaign.targetCount} subscribers`);
-        onBack();
-      } else if (res.mode === 'schedule') {
-        toast.success(`Broadcast scheduled for ${new Date(res.campaign.scheduledAt!).toLocaleString()}`);
-        onBack();
-      } else {
-        toast.success('Draft saved to server');
-      }
+      setCongratsInfo({
+        count: res.count,
+        ...(res.mode === 'schedule' && res.campaign.scheduledAt ? { scheduledAt: res.campaign.scheduledAt } : {}),
+      });
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : 'Action failed'),
   });
@@ -372,797 +453,909 @@ export function BroadcastComposerWorkspace({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Sticky Workspace Header */}
-      <div className="sticky top-0 z-20 -mx-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur px-4 py-3 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <Button variant="ghost" size="sm" onClick={() => void handleBack()}>
-              <ArrowLeft className="h-4 w-4" />
-              Back to Broadcasts
-            </Button>
-            <div className="h-4 w-px bg-[var(--color-border)] hidden sm:block" />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="truncate font-semibold text-sm text-[var(--color-text)]">
-                  {draft.name.trim() || 'Untitled Broadcast'}
-                </span>
-                <Badge tone={STATUS_BADGE[activeStatus]}>{activeStatus}</Badge>
-              </div>
-              <div className="flex items-center gap-2 text-[11px] text-[var(--color-text-muted)]">
-                {saveState === 'saving' && (
-                  <span className="inline-flex items-center gap-1 text-[var(--color-brand)]">
-                    <Loader2 className="h-3 w-3 animate-spin" /> Saving draft...
-                  </span>
-                )}
-                {saveState === 'saved' && (
-                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                    <CheckCircle2 className="h-3 w-3" />
-                    Saved {lastSavedAt ? `at ${new Date(lastSavedAt).toLocaleTimeString()}` : ''}
-                  </span>
-                )}
-                {saveState === 'unsaved' && (
-                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                    <Clock className="h-3 w-3" /> Unsaved changes
-                  </span>
-                )}
-                {saveState === 'offline' && (
-                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                    <CloudOff className="h-3 w-3" /> Offline — changes buffered locally
-                  </span>
-                )}
-                {saveState === 'error' && (
-                  <span className="inline-flex items-center gap-1 text-[var(--color-danger)]">
-                    <AlertCircle className="h-3 w-3" /> {saveError || 'Save failed'}
-                    <button type="button" className="underline ml-1 cursor-pointer" onClick={() => void flushNow(false)}>
-                      Retry
-                    </button>
-                  </span>
-                )}
-                {saveState === 'conflict' && (
-                  <span className="inline-flex items-center gap-1 text-[var(--color-danger)] font-medium">
-                    <AlertTriangle className="h-3 w-3" /> Concurrent edit conflict
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
+    <div className="flex min-h-screen flex-col bg-[var(--color-surface)] text-[var(--color-text)]">
+      {/* Top Kit Full-Screen Header */}
+      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={() => void handleBack()}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-[var(--color-text-muted)] transition-colors hover:border-[var(--color-border)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] cursor-pointer"
+            aria-label="Back to Broadcasts"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <span className="truncate text-base font-semibold text-[var(--color-text)]">
+            {draft.subject.trim() || 'New Broadcast'}
+          </span>
+          <Badge tone={STATUS_BADGE[activeStatus]}>{activeStatus}</Badge>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {draft.wizardStep !== 4 && (
-              <Button variant="secondary" size="sm" onClick={() => updateDraft({ wizardStep: 4 })}>
-                <Eye className="h-3.5 w-3.5" /> Preview &amp; Test
-              </Button>
-            )}
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={isLocked || saveState === 'saving' || !draft.domainId}
-              onClick={() => void flushNow(false)}
-            >
-              Save Draft
-            </Button>
-            {draft.wizardStep < 5 ? (
+        {/* Right Breadcrumb: Draft > Publish */}
+        <div className="flex items-center gap-2.5 text-sm">
+          <button
+            type="button"
+            onClick={() => updateDraft({ wizardStep: 1 })}
+            className={`inline-flex items-center gap-1.5 cursor-pointer ${
+              currentStep === 1
+                ? 'font-semibold text-[var(--color-text)]'
+                : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                currentStep === 1 ? 'bg-[var(--color-text)]' : 'bg-emerald-500'
+              }`}
+            />
+            Draft
+          </button>
+          <ChevronRight className="h-3.5 w-3.5 text-[var(--color-text-muted)]" />
+          <button
+            type="button"
+            onClick={() => updateDraft({ wizardStep: 2 })}
+            className={`inline-flex items-center gap-1.5 cursor-pointer ${
+              currentStep === 2
+                ? 'font-semibold text-[var(--color-text)]'
+                : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                currentStep === 2 ? 'bg-[var(--color-text)]' : 'bg-[var(--color-border-strong)]'
+              }`}
+            />
+            Publish
+          </button>
+        </div>
+      </header>
+
+      {/* Banners (Recovery / Conflict / Locked) */}
+      <div className="mx-auto w-full max-w-6xl space-y-3 px-5 pt-4 empty:hidden">
+        {recoveryCandidate && !isLocked && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2 text-amber-800 dark:text-amber-200">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>Unsaved local draft edits were recovered from this browser. Restore them?</span>
+            </div>
+            <div className="flex items-center gap-2">
               <Button
                 size="sm"
-                onClick={() =>
-                  updateDraft({ wizardStep: (draft.wizardStep + 1) as 1 | 2 | 3 | 4 | 5 })
-                }
-                disabled={draft.wizardStep === 1 && !step1Valid}
-              >
-                Continue <ChevronRight className="h-4 w-4" />
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                disabled={isLocked || !step1Valid || !step3Valid || submittingAction}
+                variant="secondary"
                 onClick={() => {
-                  if (draft.deliveryChoice === 'now') setConfirmSendOpen(true);
-                  else scheduleOrSendMutation.mutate(draft.deliveryChoice);
+                  clearLocalDraftRecovery(campaignId);
+                  setRecoveryCandidate(null);
                 }}
               >
-                <Send className="h-3.5 w-3.5" />
-                {draft.deliveryChoice === 'now'
-                  ? 'Send Broadcast'
-                  : draft.deliveryChoice === 'schedule'
-                    ? 'Schedule Broadcast'
-                    : 'Save Draft'}
+                Discard
               </Button>
-            )}
-          </div>
-        </div>
-
-        {/* Compact Horizontal Stepper */}
-        <div className="mt-3 grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-          {[
-            { step: 1 as const, label: 'Domain & Sender', valid: step1Valid },
-            { step: 2 as const, label: 'Audience', valid: step2Valid },
-            { step: 3 as const, label: 'Compose', valid: step3Valid },
-            { step: 4 as const, label: 'Preview & Test', valid: step3Valid },
-            { step: 5 as const, label: 'Schedule / Send', valid: step1Valid && step3Valid },
-          ].map((item) => {
-            const isCurrent = draft.wizardStep === item.step;
-            const isPast = draft.wizardStep > item.step;
-            return (
-              <button
-                key={item.step}
-                type="button"
-                onClick={() => updateDraft({ wizardStep: item.step })}
-                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  isCurrent
-                    ? 'border-[var(--color-brand)] bg-[var(--color-brand-soft)] text-[var(--color-brand)]'
-                    : isPast
-                      ? 'border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text)]'
-                      : 'border-transparent bg-transparent text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]/60'
-                }`}
+              <Button
+                size="sm"
+                onClick={() => {
+                  setDraft(recoveryCandidate);
+                  setRecoveryCandidate(null);
+                  scheduleAutosave(recoveryCandidate);
+                  toast.success('Restored local draft');
+                }}
               >
-                <span
-                  className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-semibold ${
-                    isCurrent
-                      ? 'bg-[var(--color-brand)] text-white'
-                      : isPast && item.valid
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-[var(--color-border)] text-[var(--color-text)]'
-                  }`}
-                >
-                  {isPast && item.valid ? <Check className="h-2.5 w-2.5" /> : item.step}
-                </span>
-                <span className="truncate">{item.label}</span>
-                {!item.valid && isCurrent && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
-              </button>
-            );
-          })}
-        </div>
+                Restore Edits
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {conflictCampaign && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-danger)]/50 bg-[var(--color-danger)]/10 px-4 py-3 text-xs">
+            <div className="flex items-center gap-2 text-[var(--color-danger)]">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                Newer edits exist on the server (updated {new Date(conflictCampaign.updatedAt ?? conflictCampaign.createdAt).toLocaleString()}).
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  acceptServerConflictVersion(conflictCampaign);
+                  setDraft(buildInitialDraft(conflictCampaign, null));
+                }}
+              >
+                Load Server Version
+              </Button>
+              <Button size="sm" variant="danger" onClick={() => void flushNow(true)}>
+                Overwrite Server
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {isLocked && (
+          <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-4 py-2.5 text-xs text-[var(--color-text-muted)]">
+            This broadcast is currently <strong>{activeStatus}</strong> and locked from further edits.
+          </div>
+        )}
       </div>
 
-      {/* Recovery Banner */}
-      {recoveryCandidate && (
-        <Card className="flex flex-wrap items-center justify-between gap-3 border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs">
-          <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>Unsaved local edits from a previous session were found for this draft. Restore them?</span>
-          </div>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                clearLocalDraftRecovery(initialCampaign?.id ?? null);
-                setRecoveryCandidate(null);
-              }}
-            >
-              Discard Local Copy
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => {
-                updateDraft(recoveryCandidate);
-                setRecoveryCandidate(null);
-                toast.success('Restored locally recovered draft changes');
-              }}
-            >
-              Restore Unsaved Changes
-            </Button>
-          </div>
-        </Card>
-      )}
+      {/* Main Step Body */}
+      <div className="flex-1 px-5 py-6">
+        {currentStep === 1 ? (
+          /* STEP 1: CLEAN TWO-COLUMN COMPOSE CANVAS (MATCHING KIT SCREENSHOT) */
+          <div className="mx-auto grid max-w-6xl gap-6 lg:grid-cols-[1fr_320px]">
+            {/* Left Main Canvas */}
+            <div className="space-y-4">
+              <Card className="p-5 space-y-3">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[var(--color-text-muted)]">
+                    Subject Line
+                  </label>
+                  <Input
+                    id="broadcast-subject-input"
+                    value={draft.subject}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      updateDraft({
+                        subject: val,
+                        name: val.trim() || 'New Broadcast',
+                      });
+                    }}
+                    placeholder="Write your email subject line..."
+                    className="h-11 text-base font-medium"
+                  />
+                </div>
 
-      {/* Conflict Resolution Banner */}
-      {conflictCampaign && saveState === 'conflict' && (
-        <Card className="flex flex-wrap items-center justify-between gap-3 border-red-500/40 bg-red-500/10 px-4 py-3 text-xs">
-          <div className="flex items-center gap-2 text-[var(--color-danger)]">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>
-              This campaign was modified in another tab/session at{' '}
-              {new Date(conflictCampaign.updatedAt ?? conflictCampaign.createdAt).toLocaleTimeString()}.
-            </span>
-          </div>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                acceptServerConflictVersion(conflictCampaign);
-                setDraft(buildInitialDraft(conflictCampaign, verifiedSendingDomains[0]));
-                toast.info('Loaded latest server version');
-              }}
-            >
-              Load Server Version
-            </Button>
-            <Button
-              size="sm"
-              variant="danger"
-              onClick={() => void flushNow(true)}
-            >
-              Overwrite with My Changes
-            </Button>
-          </div>
-        </Card>
-      )}
-
-      {/* STEP 1: DOMAIN & SENDER */}
-      {draft.wizardStep === 1 && (
-        <div className="grid gap-5 lg:grid-cols-2">
-          <Card className="p-5 space-y-4">
-            <div>
-              <h3 className="text-sm font-semibold text-[var(--color-text)]">Campaign Identity</h3>
-              <p className="text-xs text-[var(--color-text-muted)]">
-                Name this broadcast internally and craft the inbox subject line &amp; preview text.
-              </p>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
-                  Campaign Name <span className="text-[var(--color-danger)]">*</span>
-                </label>
-                <Input
-                  value={draft.name}
-                  onChange={(e) => updateDraft({ name: e.target.value })}
-                  placeholder="e.g. November Product Digest"
-                />
-                {!draft.name.trim() && (
-                  <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">Required before sending or scheduling.</p>
+                {showPreviewTextInput ? (
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
+                      Preview Text
+                    </label>
+                    <Input
+                      value={draft.previewText}
+                      onChange={(e) => updateDraft({ previewText: e.target.value })}
+                      placeholder="Short inbox snippet shown next to subject line..."
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowPreviewTextInput(true)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add preview text
+                  </button>
                 )}
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
-                  Email Subject Line <span className="text-[var(--color-danger)]">*</span>
-                </label>
-                <Input
-                  value={draft.subject}
-                  onChange={(e) => updateDraft({ subject: e.target.value })}
-                  placeholder='Newsletter update for {{firstName | fallback: "you"}}'
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">Preview Text (Preheader)</label>
-                <Input
-                  value={draft.previewText}
-                  onChange={(e) => updateDraft({ previewText: e.target.value })}
-                  placeholder="Optional snippet shown next to subject in inbox lists"
-                />
-              </div>
-            </div>
-          </Card>
+              </Card>
 
-          <Card className="p-5 space-y-4">
-            <div>
-              <h3 className="text-sm font-semibold text-[var(--color-text)]">Verified Sender Identity</h3>
-              <p className="text-xs text-[var(--color-text-muted)]">
-                Select an authorized sender identity configured under a verified, active sending domain.
-              </p>
-            </div>
-
-            <SenderIdentitySelector
-              senderIdentityId={draft.senderIdentityId || null}
-              legacyFromEmail={initialCampaign?.fromEmail}
-              legacyMigrationStatus={draft.senderMigrationStatus}
-              onSelect={(identity) => {
-                if (!identity) {
+              <VisualEmailEditor
+                subject={draft.subject}
+                previewText={draft.previewText}
+                blocks={draft.blocks}
+                htmlBody={draft.htmlBody}
+                textBody={draft.textBody}
+                onChange={(patch) => {
                   updateDraft({
-                    senderIdentityId: '',
-                    senderMigrationStatus: 'ok',
-                    fromEmail: '',
+                    ...(patch.subject !== undefined ? { subject: patch.subject } : {}),
+                    ...(patch.previewText !== undefined ? { previewText: patch.previewText } : {}),
+                    ...(patch.blocks !== undefined ? { blocks: patch.blocks } : {}),
+                    ...(patch.htmlBody !== undefined ? { htmlBody: patch.htmlBody } : {}),
+                    ...(patch.textBody !== undefined ? { textBody: patch.textBody } : {}),
                   });
-                  return;
-                }
-                updateDraft({
-                  senderIdentityId: identity.id,
-                  senderMigrationStatus: 'ok',
-                  domainId: identity.domainId,
-                  fromName: identity.name,
-                  fromEmail: identity.fromEmail,
-                  replyTo: identity.replyToEmail ?? '',
-                });
-              }}
-            />
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
-                  From Name (Display Customization)
-                </label>
-                <Input
-                  value={draft.fromName}
-                  onChange={(e) => updateDraft({ fromName: e.target.value })}
-                  placeholder={selectedIdentity?.name || 'FastConnect Team'}
-                  disabled={!draft.senderIdentityId}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
-                  From Email Address (Locked to Identity)
-                </label>
-                <Input
-                  value={draft.fromEmail}
-                  disabled
-                  placeholder="Select a sender identity above"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">Reply-To Address (Optional)</label>
-              <Input
-                value={draft.replyTo}
-                onChange={(e) => updateDraft({ replyTo: e.target.value })}
-                placeholder={selectedIdentity?.replyToEmail || 'support@yourdomain.com'}
-                disabled={!draft.senderIdentityId}
+                }}
               />
             </div>
-          </Card>
-        </div>
-      )}
 
-      {/* STEP 2: AUDIENCE */}
-      {draft.wizardStep === 2 && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant={draft.audienceSpec.mode === 'all' ? 'primary' : 'secondary'}
-                onClick={() => updateDraft({ audienceSpec: { ...draft.audienceSpec, mode: 'all' } })}
-              >
-                All Active Subscribers
-              </Button>
-              <Button
-                size="sm"
-                variant={draft.audienceSpec.mode === 'filtered' ? 'primary' : 'secondary'}
-                onClick={() => updateDraft({ audienceSpec: { ...draft.audienceSpec, mode: 'filtered' } })}
-              >
-                Filter by Central Tags / Segments
-              </Button>
-            </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={estimating}
-              onClick={() => {
-                setEstimating(true);
-                void api
-                  .estimateCampaignAudience(draft.audienceSpec)
-                  .then((res) => setEstimateResult(res))
-                  .finally(() => setEstimating(false));
-              }}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${estimating ? 'animate-spin' : ''}`} /> Refresh Estimate
-            </Button>
-          </div>
-
-          {draft.audienceSpec.mode === 'filtered' && (
-            <div className="grid gap-4 md:grid-cols-2">
-              <Card className="p-4 space-y-2.5">
-                <div className="text-xs font-semibold text-[var(--color-text)]">Include Central Tags (any match)</div>
-                <TagMultiSelect
-                  selectedTagIds={draft.audienceSpec.includeTagIds ?? []}
-                  onChange={(ids) => toggleIdInSpec('includeTagIds', ids)}
-                />
-              </Card>
-              <Card className="p-4 space-y-2.5">
-                <div className="text-xs font-semibold text-[var(--color-text)]">Include Dynamic Segments</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {segments.length === 0 ? (
-                    <span className="text-xs text-[var(--color-text-muted)]">No dynamic segments created yet.</span>
-                  ) : (
-                    segments.map((s) => {
-                      const active = (draft.audienceSpec.includeSegmentIds ?? []).includes(s.id);
-                      return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() =>
-                            toggleIdInSpec(
-                              'includeSegmentIds',
-                              active
-                                ? (draft.audienceSpec.includeSegmentIds ?? []).filter((x) => x !== s.id)
-                                : [...(draft.audienceSpec.includeSegmentIds ?? []), s.id]
-                            )
-                          }
-                          className={`rounded-full border px-2.5 py-1 text-xs cursor-pointer ${
-                            active
-                              ? 'border-[var(--color-brand)] bg-[var(--color-brand-soft)] text-[var(--color-brand)] font-medium'
-                              : 'border-[var(--color-border)] text-[var(--color-text-muted)]'
-                          }`}
-                        >
-                          {s.name} ({s.subscriberCount ?? 0})
-                        </button>
-                      );
-                    })
-                  )}
+            {/* Right Clean Inspector Sidebar (Email -> Template + Sender) */}
+            <div className="space-y-4">
+              <Card className="p-4 space-y-4">
+                <div className="border-b border-[var(--color-border)] pb-2.5 text-sm font-semibold text-[var(--color-text)]">
+                  Email
                 </div>
-              </Card>
-            </div>
-          )}
 
-          <div className="grid gap-4 md:grid-cols-2">
-            <Card className="p-4 space-y-2.5">
-              <div className="text-xs font-semibold text-[var(--color-text)]">Exclude Central Tags</div>
-              <TagMultiSelect
-                tone="danger"
-                prefix="Exclude"
-                selectedTagIds={draft.audienceSpec.excludeTagIds ?? []}
-                onChange={(ids) => toggleIdInSpec('excludeTagIds', ids)}
-              />
-            </Card>
-            <Card className="p-4 space-y-2.5">
-              <div className="text-xs font-semibold text-[var(--color-text)]">Exclude Dynamic Segments</div>
-              <div className="flex flex-wrap gap-1.5">
-                {segments.map((s) => {
-                  const active = (draft.audienceSpec.excludeSegmentIds ?? []).includes(s.id);
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() =>
-                        toggleIdInSpec(
-                          'excludeSegmentIds',
-                          active
-                            ? (draft.audienceSpec.excludeSegmentIds ?? []).filter((x) => x !== s.id)
-                            : [...(draft.audienceSpec.excludeSegmentIds ?? []), s.id]
-                        )
+                {/* Template Picker Widget */}
+                <div className="space-y-2.5">
+                  <div className="text-xs font-medium text-[var(--color-text-muted)]">Template</div>
+                  <div className="flex items-start gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 p-2.5">
+                    <div className="w-20 shrink-0">
+                      <TemplateThumbnail
+                        htmlBody={draft.htmlBody || '<p></p>'}
+                        title="Selected template thumbnail"
+                        heightClass="h-24"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="truncate text-xs font-semibold text-[var(--color-text)]">
+                        {selectedTemplateLabel}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="w-full"
+                        onClick={() => setBrowseTemplatesOpen(true)}
+                      >
+                        Browse templates
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="w-full"
+                        onClick={() => {
+                          setSaveTemplateName(draft.subject.trim() || 'Custom Template');
+                          setSaveTemplateOpen(true);
+                        }}
+                      >
+                        Save template
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* From Sender Identity */}
+                <div className="space-y-3 border-t border-[var(--color-border)] pt-3">
+                  <SenderIdentitySelector
+                    senderIdentityId={draft.senderIdentityId || null}
+                    legacyFromEmail={draft.fromEmail || null}
+                    legacyMigrationStatus={draft.senderMigrationStatus}
+                    onSelect={(identity) => {
+                      if (!identity) {
+                        updateDraft({
+                          senderIdentityId: '',
+                          fromEmail: '',
+                        });
+                        return;
                       }
-                      className={`rounded-full border px-2.5 py-1 text-xs cursor-pointer ${
-                        active
-                          ? 'border-red-500/50 bg-red-500/15 text-red-600 dark:text-red-300 font-medium'
-                          : 'border-[var(--color-border)] text-[var(--color-text-muted)]'
-                      }`}
-                    >
-                      Exclude: {s.name}
-                    </button>
-                  );
-                })}
-                {segments.length === 0 && (
-                  <span className="text-xs text-[var(--color-text-muted)]">No segments available.</span>
-                )}
-              </div>
-            </Card>
-          </div>
-
-          {estimateResult && (
-            <Card className="p-4 space-y-3 border-[var(--color-brand)]/40">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Users className="h-4 w-4 text-emerald-500" />
-                  <span className="text-sm font-semibold text-[var(--color-text)]">
-                    Estimated Eligible Recipients:{' '}
-                    <span className="text-emerald-600 dark:text-emerald-400">{estimateResult.estimate.eligibleCount}</span>
-                  </span>
+                      updateDraft({
+                        senderIdentityId: identity.id,
+                        senderMigrationStatus: 'ok',
+                        domainId: identity.domainId,
+                        fromName: identity.name,
+                        fromEmail: identity.fromEmail,
+                        replyTo: identity.replyToEmail ?? '',
+                      });
+                    }}
+                  />
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
+                      From Name
+                    </label>
+                    <Input
+                      value={draft.fromName}
+                      onChange={(e) => updateDraft({ fromName: e.target.value })}
+                      placeholder={selectedIdentity?.name || 'FastConnect Sender'}
+                      disabled={!draft.senderIdentityId}
+                    />
+                  </div>
                 </div>
-                <span className="text-xs text-[var(--color-text-muted)]">
-                  Formula: {estimateResult.estimate.matchedBeforeExclusions} matched − (
-                  {estimateResult.estimate.excluded.unsubscribed +
-                    estimateResult.estimate.excluded.bounced +
-                    estimateResult.estimate.excluded.complained +
-                    estimateResult.estimate.excluded.suppressed +
-                    estimateResult.estimate.excluded.excludedByRule}{' '}
-                  excluded)
+              </Card>
+            </div>
+          </div>
+        ) : (
+          /* STEP 2: PUBLISH BROADCAST (SEND EMAIL ONLY — MATCHING SCREENSHOTS) */
+          <div className="mx-auto max-w-2xl space-y-6 py-2">
+            <div className="text-center">
+              <h2 className="text-2xl font-bold tracking-tight text-[var(--color-text)]">
+                Publish Broadcast
+              </h2>
+              <p className="mt-1 text-sm text-[var(--color-text-muted)]">
+                Review sender identity and choose who should receive this email
+              </p>
+            </div>
+
+            <Card className="overflow-hidden">
+              {/* Single Option Header: Send email */}
+              <div className="flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 px-5 py-3.5">
+                <div className="flex items-center gap-2.5 text-sm font-semibold text-[var(--color-text)]">
+                  <Mail className="h-4 w-4 text-[var(--color-brand)]" />
+                  <span>Send email</span>
+                </div>
+                <span className="flex h-5 w-5 items-center justify-center rounded bg-[var(--color-accent)] text-[var(--color-accent-fg)]">
+                  <Check className="h-3.5 w-3.5" />
                 </span>
               </div>
-              <div className="grid gap-2 sm:grid-cols-5 text-xs">
-                <div className="rounded border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-2.5 py-1.5">
-                  <span className="text-[var(--color-text-muted)]">Unsubscribed:</span>{' '}
-                  <strong>{estimateResult.estimate.excluded.unsubscribed}</strong>
+
+              <div className="space-y-5 p-5">
+                <div>
+                  <div className="text-xs font-medium text-[var(--color-text-muted)]">Subject</div>
+                  <div className="mt-1 text-sm font-semibold text-[var(--color-text)]">
+                    {draft.subject || '(No subject)'}
+                  </div>
                 </div>
-                <div className="rounded border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-2.5 py-1.5">
-                  <span className="text-[var(--color-text-muted)]">Bounced:</span>{' '}
-                  <strong>{estimateResult.estimate.excluded.bounced}</strong>
+
+                {/* From Address */}
+                <div>
+                  <SenderIdentitySelector
+                    senderIdentityId={draft.senderIdentityId || null}
+                    legacyFromEmail={draft.fromEmail || null}
+                    legacyMigrationStatus={draft.senderMigrationStatus}
+                    onSelect={(identity) => {
+                      if (!identity) {
+                        updateDraft({
+                          senderIdentityId: '',
+                          fromEmail: '',
+                        });
+                        return;
+                      }
+                      updateDraft({
+                        senderIdentityId: identity.id,
+                        senderMigrationStatus: 'ok',
+                        domainId: identity.domainId,
+                        fromName: identity.name,
+                        fromEmail: identity.fromEmail,
+                        replyTo: identity.replyToEmail ?? '',
+                      });
+                    }}
+                  />
                 </div>
-                <div className="rounded border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-2.5 py-1.5">
-                  <span className="text-[var(--color-text-muted)]">Complained:</span>{' '}
-                  <strong>{estimateResult.estimate.excluded.complained}</strong>
+
+                {/* Subscribers Filter Box */}
+                <div className="space-y-3 border-t border-[var(--color-border)] pt-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-sm font-semibold text-[var(--color-text)]">
+                        Who would you like to send this to?
+                      </div>
+                      <div className="text-xs text-[var(--color-text-muted)]">
+                        Select your subscribers
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--color-text)]">
+                      {estimating ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--color-text-muted)]" />
+                      ) : (
+                        <Users className="h-3.5 w-3.5 text-[var(--color-text-muted)]" />
+                      )}
+                      {estimateResult?.estimate.eligibleCount ?? 0} subscribers
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant={draft.audienceSpec.mode === 'all' ? 'primary' : 'secondary'}
+                        onClick={() => updateDraft({ audienceSpec: { ...draft.audienceSpec, mode: 'all' } })}
+                      >
+                        All Subscribers
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={draft.audienceSpec.mode === 'filtered' ? 'primary' : 'secondary'}
+                        onClick={() => updateDraft({ audienceSpec: { ...draft.audienceSpec, mode: 'filtered' } })}
+                      >
+                        Filter by Tags / Segments
+                      </Button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEstimating(true);
+                          void api
+                            .estimateCampaignAudience(draft.audienceSpec)
+                            .then((res) => setEstimateResult(res))
+                            .finally(() => setEstimating(false));
+                        }}
+                        className="ml-auto inline-flex items-center gap-1 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${estimating ? 'animate-spin' : ''}`} />
+                        Refresh count
+                      </button>
+                    </div>
+
+                    {draft.audienceSpec.mode === 'filtered' && (
+                      <div className="space-y-3 border-t border-[var(--color-border)] pt-3">
+                        <div>
+                          <div className="mb-1.5 text-xs font-medium text-[var(--color-text)]">
+                            Include Tags
+                          </div>
+                          <TagMultiSelect
+                            selectedTagIds={draft.audienceSpec.includeTagIds ?? []}
+                            onChange={(ids) => toggleIdInSpec('includeTagIds', ids)}
+                          />
+                        </div>
+                        {segments.length > 0 && (
+                          <div>
+                            <div className="mb-1.5 text-xs font-medium text-[var(--color-text)]">
+                              Include Dynamic Segments
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {segments.map((s) => {
+                                const active = (draft.audienceSpec.includeSegmentIds ?? []).includes(s.id);
+                                return (
+                                  <button
+                                    key={s.id}
+                                    type="button"
+                                    onClick={() =>
+                                      toggleIdInSpec(
+                                        'includeSegmentIds',
+                                        active
+                                          ? (draft.audienceSpec.includeSegmentIds ?? []).filter((x) => x !== s.id)
+                                          : [...(draft.audienceSpec.includeSegmentIds ?? []), s.id]
+                                      )
+                                    }
+                                    className={`rounded-full border px-2.5 py-1 text-xs cursor-pointer ${
+                                      active
+                                        ? 'border-[var(--color-brand)] bg-[var(--color-brand-soft)] text-[var(--color-brand)] font-medium'
+                                        : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]'
+                                    }`}
+                                  >
+                                    {s.name} ({s.subscriberCount ?? 0})
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                        <div>
+                          <div className="mb-1.5 text-xs font-medium text-[var(--color-text)]">
+                            Exclude Tags
+                          </div>
+                          <TagMultiSelect
+                            tone="danger"
+                            prefix="Exclude"
+                            selectedTagIds={draft.audienceSpec.excludeTagIds ?? []}
+                            onChange={(ids) => toggleIdInSpec('excludeTagIds', ids)}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <div className="rounded border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-2.5 py-1.5">
-                  <span className="text-[var(--color-text-muted)]">Suppressed:</span>{' '}
-                  <strong>{estimateResult.estimate.excluded.suppressed}</strong>
-                </div>
-                <div className="rounded border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-2.5 py-1.5">
-                  <span className="text-[var(--color-text-muted)]">Rule Excluded:</span>{' '}
-                  <strong>{estimateResult.estimate.excluded.excludedByRule}</strong>
+
+                {/* Delivery Timing (Now vs Schedule) */}
+                <div className="space-y-3 border-t border-[var(--color-border)] pt-4">
+                  <div className="text-xs font-medium text-[var(--color-text-muted)]">
+                    When should this email go out?
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant={draft.deliveryChoice === 'now' ? 'primary' : 'secondary'}
+                      onClick={() => updateDraft({ deliveryChoice: 'now' })}
+                    >
+                      <Send className="h-3.5 w-3.5" /> Send now
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={draft.deliveryChoice === 'schedule' ? 'primary' : 'secondary'}
+                      onClick={() => updateDraft({ deliveryChoice: 'schedule' })}
+                    >
+                      <Calendar className="h-3.5 w-3.5" /> Schedule for later
+                    </Button>
+                  </div>
+
+                  {draft.deliveryChoice === 'schedule' && (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
+                          Date &amp; Time
+                        </label>
+                        <input
+                          type="datetime-local"
+                          value={draft.scheduledLocal}
+                          onChange={(e) => updateDraft({ scheduledLocal: e.target.value })}
+                          className="h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text)]"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
+                          Timezone
+                        </label>
+                        <select
+                          value={draft.timezone}
+                          onChange={(e) => updateDraft({ timezone: e.target.value })}
+                          className="h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text)]"
+                        >
+                          {!COMMON_TIMEZONES.includes(draft.timezone) && (
+                            <option value={draft.timezone}>{draft.timezone}</option>
+                          )}
+                          {COMMON_TIMEZONES.map((tz) => (
+                            <option key={tz} value={tz}>
+                              {tz}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
-              {estimateResult.sample.length > 0 && (
-                <div className="text-[11px] text-[var(--color-text-muted)]">
-                  Sample eligible recipients: {estimateResult.sample.map((s) => s.email).join(', ')}
-                </div>
-              )}
             </Card>
-          )}
-        </div>
-      )}
+          </div>
+        )}
+      </div>
 
-      {/* STEP 3: COMPOSE */}
-      {draft.wizardStep === 3 && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2.5">
-            <span className="text-xs font-medium text-[var(--color-text-muted)]">
-              Load starting layout from Saved Templates (optional):
-            </span>
-            <select
-              value={draft.templateId}
-              onChange={(e) => {
-                const tid = e.target.value;
-                const tpl = templates.find((t) => t.id === tid);
-                if (!tpl) {
-                  updateDraft({ templateId: '' });
+      {/* Bottom Sticky Action Footer Bar (Matching Kit Screenshots) */}
+      <footer className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-3">
+        <div className="flex items-center gap-2">
+          {currentStep === 2 && (
+            <Button variant="secondary" size="sm" onClick={() => updateDraft({ wizardStep: 1 })}>
+              <ArrowLeft className="h-3.5 w-3.5" /> Back
+            </Button>
+          )}
+          <Button variant="secondary" size="sm" onClick={() => setPreviewOpen(true)}>
+            <Eye className="h-3.5 w-3.5" /> Preview
+          </Button>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
+            {saveState === 'saving' && (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--color-brand)]" />
+                <span>Saving...</span>
+              </>
+            )}
+            {saveState === 'saved' && (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                <span>Saved {lastSavedAt ? new Date(lastSavedAt).toLocaleTimeString() : ''}</span>
+              </>
+            )}
+            {saveState === 'unsaved' && (
+              <>
+                <Clock className="h-3.5 w-3.5 text-amber-500" />
+                <span>Unsaved</span>
+              </>
+            )}
+            {saveState === 'offline' && (
+              <>
+                <CloudOff className="h-3.5 w-3.5 text-amber-500" />
+                <span>Offline</span>
+              </>
+            )}
+            {saveState === 'error' && (
+              <button
+                type="button"
+                onClick={() => void flushNow(false)}
+                className="inline-flex items-center gap-1 text-[var(--color-danger)] underline cursor-pointer"
+              >
+                <AlertCircle className="h-3.5 w-3.5" /> {saveError || 'Retry save'}
+              </button>
+            )}
+          </div>
+
+          {currentStep === 1 ? (
+            <Button
+              size="md"
+              disabled={!composeValid || isLocked}
+              onClick={handleComposeContinue}
+            >
+              Continue <ChevronRight className="h-4 w-4" />
+            </Button>
+          ) : (
+            <Button
+              size="md"
+              disabled={!publishReady || isLocked}
+              onClick={() => {
+                if (draft.deliveryChoice === 'schedule' && !draft.scheduledLocal) {
+                  toast.error('Select a scheduled date and time first');
                   return;
                 }
-                const ver =
-                  tpl.versions.find((v) => v.versionNumber === tpl.activeVersion) ??
-                  tpl.versions[tpl.versions.length - 1];
-                if (ver) {
-                  updateDraft({
-                    templateId: tid,
-                    subject: ver.subject,
-                    previewText: ver.previewText ?? '',
-                    blocks: ver.blocksJson ?? [],
-                    htmlBody: ver.htmlBody,
-                    textBody: ver.textBody,
-                  });
-                  toast.success(`Loaded template "${tpl.name}"`);
-                }
+                setReviewOpen(true);
               }}
-              className="h-8 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-xs text-[var(--color-text)]"
             >
-              <option value="">-- Custom content --</option>
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} (v{t.activeVersion})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <VisualEmailEditor
-            subject={draft.subject}
-            previewText={draft.previewText}
-            blocks={draft.blocks}
-            htmlBody={draft.htmlBody}
-            textBody={draft.textBody}
-            onChange={(patch) => {
-              updateDraft({
-                ...(patch.subject !== undefined ? { subject: patch.subject } : {}),
-                ...(patch.previewText !== undefined ? { previewText: patch.previewText } : {}),
-                ...(patch.blocks !== undefined ? { blocks: patch.blocks } : {}),
-                ...(patch.htmlBody !== undefined ? { htmlBody: patch.htmlBody } : {}),
-                ...(patch.textBody !== undefined ? { textBody: patch.textBody } : {}),
-              });
-            }}
-          />
+              Continue <ChevronRight className="h-4 w-4" />
+            </Button>
+          )}
         </div>
-      )}
+      </footer>
 
-      {/* STEP 4: PREVIEW & TEST */}
-      {draft.wizardStep === 4 && (
-        <div className="grid gap-5 lg:grid-cols-2">
-          <div className="space-y-4">
-            <Card className="p-4 space-y-3">
-              <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
-                Pre-Send Deliverability &amp; Compliance Checks
-              </div>
-              <div className="space-y-2 text-xs">
-                <div className="flex items-center gap-2">
-                  {selectedIdentityReady ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                  ) : (
-                    <AlertCircle className="h-4 w-4 text-[var(--color-danger)]" />
-                  )}
-                  <span>
-                    Active verified sender identity (
-                    <code>{selectedIdentity?.fromEmail ?? 'not selected'}</code> · domain:{' '}
-                    {selectedDomain?.domainName ?? 'not selected'})
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {draft.htmlBody.includes('unsubscribe') || draft.htmlBody.includes('{{unsubscribeUrl}}') ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                  ) : (
-                    <AlertTriangle className="h-4 w-4 text-amber-500" />
-                  )}
-                  <span>Unsubscribe link &amp; RFC 8058 compliance present</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {draft.textBody.trim().length > 0 ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                  ) : (
-                    <AlertTriangle className="h-4 w-4 text-amber-500" />
-                  )}
-                  <span>Multipart plain-text fallback present</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {(estimateResult?.estimate.eligibleCount ?? 0) > 0 ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                  ) : (
-                    <AlertTriangle className="h-4 w-4 text-amber-500" />
-                  )}
-                  <span>Eligible audience: {estimateResult?.estimate.eligibleCount ?? 0} subscriber(s)</span>
-                </div>
-              </div>
-            </Card>
+      {/* GLOBAL POPUP 1: Subject Line Reminder */}
+      <AppDialog open={subjectPromptOpen} onOpenChange={setSubjectPromptOpen} maxWidthClass="max-w-md">
+        <div className="space-y-5">
+          <p className="text-base font-medium text-[var(--color-text)]">
+            The subject line for this broadcast is still &ldquo;{draft.subject.trim() || 'New Broadcast'}&rdquo;
+          </p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              onClick={() => {
+                setSubjectPromptOpen(false);
+                setTimeout(() => document.getElementById('broadcast-subject-input')?.focus(), 50);
+              }}
+            >
+              Change Subject
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setSubjectPromptOpen(false);
+                updateDraft({ wizardStep: 2 });
+              }}
+            >
+              Continue anyway
+            </Button>
+          </div>
+        </div>
+      </AppDialog>
 
-            <Card className="p-4 space-y-3">
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
-                  Send Controlled Test Email
-                </div>
-                <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                  Dispatches a `[TEST]` copy directly to your inbox using transactional isolation — never creates broadcast
-                  recipient records or inflates analytics.
-                </p>
+      {/* GLOBAL POPUP 2: Email Preview & Send Test */}
+      <AppDialog
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        title="Email Preview"
+        maxWidthClass="max-w-3xl"
+      >
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] pb-3">
+            <div className="min-w-0 text-xs">
+              <div className="font-semibold text-[var(--color-text)] truncate">
+                Subject: {draft.subject || '(none)'}
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  type="email"
-                  value={testEmail}
-                  onChange={(e) => setTestEmail(e.target.value)}
-                  placeholder="you@yourdomain.com"
-                  className="max-w-xs"
-                />
-                <Button
-                  variant="secondary"
-                  disabled={sendingTest || !selectedIdentityReady}
-                  onClick={() => void handleSendTest()}
-                >
-                  <Send className="h-3.5 w-3.5" /> {sendingTest ? 'Sending Test...' : 'Send Test Email'}
-                </Button>
+              <div className="text-[var(--color-text-muted)] truncate">
+                From: {draft.fromName ? `${draft.fromName} <${draft.fromEmail}>` : draft.fromEmail || '(select sender identity)'}
               </div>
-            </Card>
+            </div>
+            <div className="flex items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setPreviewViewport('desktop')}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs cursor-pointer ${
+                  previewViewport === 'desktop'
+                    ? 'bg-[var(--color-surface)] font-medium text-[var(--color-text)] shadow-xs'
+                    : 'text-[var(--color-text-muted)]'
+                }`}
+              >
+                <Monitor className="h-3.5 w-3.5" /> Desktop
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewViewport('mobile')}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs cursor-pointer ${
+                  previewViewport === 'mobile'
+                    ? 'bg-[var(--color-surface)] font-medium text-[var(--color-text)] shadow-xs'
+                    : 'text-[var(--color-text-muted)]'
+                }`}
+              >
+                <Smartphone className="h-3.5 w-3.5" /> Mobile
+              </button>
+            </div>
           </div>
 
-          <Card className="p-4 space-y-2">
-            <div className="text-xs font-semibold text-[var(--color-text)]">
-              Sender: {draft.fromName ? `${draft.fromName} <${draft.fromEmail}>` : draft.fromEmail || '(domain default)'}
-            </div>
-            <div className="text-xs text-[var(--color-text-muted)]">Subject: {draft.subject || '(none)'}</div>
+          <div className="flex justify-center rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-4">
             <iframe
-              title="Step 4 Read-Only Email Preview"
+              title="Broadcast Live Preview"
               sandbox=""
               srcDoc={sanitizePreviewHtml(draft.htmlBody)}
               style={{
-                width: '100%',
-                height: '420px',
+                width: previewViewport === 'mobile' ? '375px' : '100%',
+                height: '380px',
                 border: '1px solid #e4e4e7',
                 borderRadius: '8px',
                 background: '#ffffff',
               }}
             />
-          </Card>
-        </div>
-      )}
+          </div>
 
-      {/* STEP 5: SCHEDULE / SEND */}
-      {draft.wizardStep === 5 && (
-        <div className="space-y-4">
-          <div className="grid gap-3 md:grid-cols-3">
-            {[
-              {
-                key: 'now' as const,
-                title: 'Send Immediately',
-                desc: 'Snapshoots eligible subscribers, respects suppressions, and dispatches through Rust MTA.',
-              },
-              {
-                key: 'schedule' as const,
-                title: 'Schedule for Later',
-                desc: 'Stores scheduled timestamp + timezone for automated background delivery.',
-              },
-              {
-                key: 'draft' as const,
-                title: 'Keep as Draft',
-                desc: 'Preserves all edits cleanly on the server so you can return anytime.',
-              },
-            ].map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => updateDraft({ deliveryChoice: opt.key })}
-                className={`rounded-xl border p-4 text-left transition-colors cursor-pointer ${
-                  draft.deliveryChoice === opt.key
-                    ? 'border-[var(--color-brand)] bg-[var(--color-brand-soft)]/50'
-                    : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-border-strong)]'
-                }`}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-3">
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              <Input
+                type="email"
+                value={testEmail}
+                onChange={(e) => setTestEmail(e.target.value)}
+                placeholder="Send test email to..."
+                className="max-w-xs"
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={sendingTest || !selectedIdentityReady}
+                onClick={() => void handleSendTest()}
               >
-                <div className="text-sm font-semibold text-[var(--color-text)]">{opt.title}</div>
-                <div className="mt-1 text-xs text-[var(--color-text-muted)]">{opt.desc}</div>
-              </button>
-            ))}
-          </div>
-
-          {draft.deliveryChoice === 'schedule' && (
-            <Card className="p-4 grid gap-4 md:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">
-                  <Calendar className="inline h-3.5 w-3.5 mr-1" /> Send Date &amp; Time
-                </label>
-                <input
-                  type="datetime-local"
-                  value={draft.scheduledLocal}
-                  onChange={(e) => updateDraft({ scheduledLocal: e.target.value })}
-                  className="h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text)]"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--color-text)]">Timezone</label>
-                <select
-                  value={draft.timezone}
-                  onChange={(e) => updateDraft({ timezone: e.target.value })}
-                  className="h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text)]"
-                >
-                  {!COMMON_TIMEZONES.includes(draft.timezone) && <option value={draft.timezone}>{draft.timezone}</option>}
-                  {COMMON_TIMEZONES.map((tz) => (
-                    <option key={tz} value={tz}>
-                      {tz}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </Card>
-          )}
-
-          <Card className="p-4 text-xs space-y-1.5">
-            <div className="font-semibold text-sm text-[var(--color-text)]">Final Dispatch Summary</div>
-            <div>Campaign: {draft.name || '(unnamed)'}</div>
-            <div>Domain: {selectedDomain?.domainName ?? '(none)'}</div>
-            <div>Sender: {draft.fromName ? `${draft.fromName} <${draft.fromEmail}>` : draft.fromEmail || '(domain default)'}</div>
-            <div>Subject: {draft.subject || '(none)'}</div>
-            <div>
-              Audience Scope:{' '}
-              {draft.audienceSpec.mode === 'all'
-                ? 'All Active Subscribers'
-                : `${(draft.audienceSpec.includeTagIds ?? [])
-                    .map((id) => tagById.get(id)?.name ?? id)
-                    .join(', ')} (${(draft.audienceSpec.includeSegmentIds ?? []).length} segment filter(s))`}
+                <Send className="h-3.5 w-3.5" /> {sendingTest ? 'Sending...' : 'Send Test'}
+              </Button>
             </div>
-            <div>
-              Estimated Eligible Recipients:{' '}
-              <strong className="text-emerald-600 dark:text-emerald-400">
-                {estimateResult?.estimate.eligibleCount ?? 0}
-              </strong>
-            </div>
-          </Card>
-
-          <div className="flex justify-between pt-1">
-            <Button variant="secondary" onClick={() => updateDraft({ wizardStep: 4 })}>
-              <ChevronLeft className="h-4 w-4" /> Back to Preview
-            </Button>
-            <Button
-              disabled={isLocked || !step1Valid || !step3Valid || submittingAction || scheduleOrSendMutation.isPending}
-              onClick={() => {
-                if (draft.deliveryChoice === 'now') setConfirmSendOpen(true);
-                else scheduleOrSendMutation.mutate(draft.deliveryChoice);
-              }}
-            >
-              <Send className="h-4 w-4" />
-              {draft.deliveryChoice === 'now'
-                ? 'Confirm & Send Immediately'
-                : draft.deliveryChoice === 'schedule'
-                  ? 'Confirm & Schedule Broadcast'
-                  : 'Save Draft'}
-            </Button>
+            <Button onClick={() => setPreviewOpen(false)}>Done</Button>
           </div>
         </div>
-      )}
+      </AppDialog>
 
-      {/* Confirmation Dialog before Immediate Broadcast Dispatch */}
+      {/* GLOBAL POPUP 3: Browse Templates Switcher */}
       <AppDialog
-        open={confirmSendOpen}
-        onOpenChange={setConfirmSendOpen}
-        title="Confirm Immediate Broadcast Send"
+        open={browseTemplatesOpen}
+        onOpenChange={setBrowseTemplatesOpen}
+        title="Choose Email Template"
+        maxWidthClass="max-w-4xl"
       >
-        <div className="space-y-3 text-xs text-[var(--color-text-muted)]">
-          <p>
-            You are about to queue <strong>{draft.name || 'this broadcast'}</strong> (subject:{' '}
-            <strong>{draft.subject}</strong>) for{' '}
-            <strong className="text-[var(--color-text)]">{estimateResult?.estimate.eligibleCount ?? 0}</strong> eligible
-            subscriber(s). Suppressed, unsubscribed, bounced, and complained contacts will remain excluded.
-          </p>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setConfirmSendOpen(false)}>
+        <div className="max-h-[70vh] overflow-y-auto pr-1 space-y-5">
+          <div>
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+              Starter Templates
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {BUILT_IN_STARTER_TEMPLATES.map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => {
+                    updateDraft({
+                      templateId: '',
+                      blocks: st.blocks,
+                      htmlBody: st.htmlBody,
+                      textBody: st.textBody,
+                    });
+                    setSelectedTemplateLabel(st.name);
+                    setBrowseTemplatesOpen(false);
+                    toast.success(`Applied "${st.name}" template`);
+                  }}
+                  className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5 text-left transition-colors hover:border-[var(--color-brand)] cursor-pointer"
+                >
+                  <TemplateThumbnail htmlBody={st.htmlBody} title={st.name} heightClass="h-32" />
+                  <div className="mt-2 truncate text-xs font-semibold text-[var(--color-text)]">{st.name}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {templates.length > 0 && (
+            <div>
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+                Your Saved Templates
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {templates.map((t) => {
+                  const ver =
+                    t.versions.find((v) => v.versionNumber === t.activeVersion) ??
+                    t.versions[t.versions.length - 1];
+                  if (!ver) return null;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        updateDraft({
+                          templateId: t.id,
+                          blocks: ver.blocksJson ?? [],
+                          htmlBody: ver.htmlBody,
+                          textBody: ver.textBody,
+                        });
+                        setSelectedTemplateLabel(t.name);
+                        setBrowseTemplatesOpen(false);
+                        toast.success(`Applied "${t.name}" template`);
+                      }}
+                      className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5 text-left transition-colors hover:border-[var(--color-brand)] cursor-pointer"
+                    >
+                      <TemplateThumbnail htmlBody={ver.htmlBody} title={t.name} heightClass="h-32" />
+                      <div className="mt-2 truncate text-xs font-semibold text-[var(--color-text)]">{t.name}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </AppDialog>
+
+      {/* GLOBAL POPUP 4: Save Current Design as Template */}
+      <AppDialog open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen} title="Save as Template" maxWidthClass="max-w-md">
+        <div className="space-y-4">
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-[var(--color-text-muted)]">
+              Template Name
+            </label>
+            <Input
+              value={saveTemplateName}
+              onChange={(e) => setSaveTemplateName(e.target.value)}
+              placeholder="e.g. Monthly Newsletter"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setSaveTemplateOpen(false)}>
               Cancel
             </Button>
             <Button
-              disabled={submittingAction || scheduleOrSendMutation.isPending}
-              onClick={() => scheduleOrSendMutation.mutate('now')}
+              disabled={!saveTemplateName.trim() || saveAsTemplateMutation.isPending}
+              onClick={() => saveAsTemplateMutation.mutate()}
             >
-              {submittingAction ? 'Queuing...' : 'Send Now'}
+              {saveAsTemplateMutation.isPending ? 'Saving...' : 'Save Template'}
+            </Button>
+          </div>
+        </div>
+      </AppDialog>
+
+      {/* GLOBAL POPUP 5: Review Broadcast (Matching Screenshot) */}
+      <AppDialog open={reviewOpen} onOpenChange={setReviewOpen} maxWidthClass="max-w-md">
+        <div className="space-y-5">
+          <div className="text-center">
+            <h3 className="text-xl font-bold text-[var(--color-text)]">Review Broadcast</h3>
+            <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+              Your broadcast is ready to be published. Review the details below.
+            </p>
+          </div>
+
+          <div className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-xs">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[var(--color-text)]">
+              <Mail className="h-4 w-4 text-[var(--color-text-muted)]" />
+              <span>Email</span>
+            </div>
+
+            <div>
+              <div className="font-semibold text-[var(--color-text)]">Subject line</div>
+              <div className="mt-0.5 text-[var(--color-text-muted)]">{draft.subject || '(none)'}</div>
+            </div>
+
+            <div>
+              <div className="font-semibold text-[var(--color-text)]">Sending from</div>
+              <div className="mt-0.5 text-[var(--color-text-muted)]">
+                {draft.fromName ? `${draft.fromName} <${draft.fromEmail}>` : draft.fromEmail}
+              </div>
+            </div>
+
+            <div>
+              <div className="font-semibold text-[var(--color-text)]">Sending to</div>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <Badge tone="neutral">
+                  {draft.audienceSpec.mode === 'all'
+                    ? 'All Subscribers'
+                    : `${(draft.audienceSpec.includeTagIds ?? [])
+                        .map((id) => tagById.get(id)?.name ?? id)
+                        .join(', ') || 'Filtered Subscribers'}`}
+                </Badge>
+              </div>
+              <div className="mt-1 text-[var(--color-text-muted)]">
+                {estimateResult?.estimate.eligibleCount ?? 0} subscriber(s)
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 rounded-xl border border-[var(--color-border)] px-4 py-3 text-xs font-medium text-[var(--color-text)]">
+            <Clock className="h-4 w-4 text-[var(--color-text-muted)]" />
+            <span>
+              {draft.deliveryChoice === 'schedule' && draft.scheduledLocal
+                ? `Scheduled for ${new Date(draft.scheduledLocal).toLocaleString()} (${draft.timezone})`
+                : 'Sending now'}
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            <Button
+              className="w-full"
+              disabled={submittingAction || scheduleOrSendMutation.isPending}
+              onClick={() => scheduleOrSendMutation.mutate(draft.deliveryChoice === 'schedule' ? 'schedule' : 'now')}
+            >
+              <Send className="h-4 w-4" />
+              {submittingAction
+                ? 'Sending...'
+                : draft.deliveryChoice === 'schedule'
+                  ? 'Schedule email'
+                  : 'Send email'}
+            </Button>
+            <Button
+              variant="secondary"
+              className="w-full"
+              onClick={() => setReviewOpen(false)}
+            >
+              Go back to edit
+            </Button>
+          </div>
+        </div>
+      </AppDialog>
+
+      {/* GLOBAL POPUP 6: CONGRATS! (Matching Screenshot) */}
+      <AppDialog
+        open={Boolean(congratsInfo)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setCongratsInfo(null);
+            onBack();
+          }
+        }}
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4 py-2 text-center">
+          <h3 className="text-3xl font-extrabold tracking-tight text-[var(--color-text)]">
+            CONGRATS
+          </h3>
+          <p className="text-sm text-[var(--color-text)]">
+            {congratsInfo?.scheduledAt
+              ? `Your broadcast has been scheduled for ${new Date(congratsInfo.scheduledAt).toLocaleString()}.`
+              : `Your broadcast has been queued for ${congratsInfo?.count ?? 0} subscriber(s).`}
+          </p>
+          <div className="pt-2">
+            <Button
+              className="w-full"
+              onClick={() => {
+                setCongratsInfo(null);
+                onBack();
+              }}
+            >
+              Done
             </Button>
           </div>
         </div>

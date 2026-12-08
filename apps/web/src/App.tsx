@@ -40,6 +40,7 @@ import {
   resolvePostAuthRedirectPath,
 } from './lib/authRoute.js';
 import { AuthScreen } from './views/AuthScreen.js';
+import { WorkspaceLayoutContext } from './lib/workspaceLayout.js';
 import { CampaignsView } from './views/CampaignsView.js';
 import { CredentialsView } from './views/CredentialsView.js';
 import { DomainsView } from './views/DomainsView.js';
@@ -62,16 +63,16 @@ const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: BarChart3, end: true, keywords: 'overview stats analytics' },
   { to: '/subscribers', label: 'Subscribers', icon: Users, end: false, keywords: 'audience contacts tags segments custom fields import export suppressions' },
   { to: '/broadcasts', label: 'Broadcasts', icon: Megaphone, end: false, keywords: 'campaigns emails templates sender identities analytics' },
-  { to: '/mailboxes', label: 'Mailboxes', icon: Inbox, end: false, keywords: 'imap webmail inbox' },
-  { to: '/credentials', label: 'Developer Center', icon: KeyRound, end: false, keywords: 'api keys smtp' },
-  { to: '/webhooks', label: 'Webhooks & Events', icon: Webhook, end: false, keywords: 'logs events callbacks' },
-  { to: '/billing', label: 'Billing & Quotas', icon: CreditCard, end: false, keywords: 'plan upgrade usage' },
 ] as const;
 
 const QUICK_JUMP_ITEMS = [
   ...NAV_ITEMS,
   { to: '/settings', label: 'Settings', icon: SettingsIcon, end: false, keywords: 'general settings preferences' },
   { to: '/domains', label: 'Domain and DNS', icon: Globe, end: false, keywords: 'dkim spf dmarc dns domains' },
+  { to: '/mailboxes', label: 'Mailboxes', icon: Inbox, end: false, keywords: 'imap webmail inbox' },
+  { to: '/credentials', label: 'Developer Center', icon: KeyRound, end: false, keywords: 'api keys smtp' },
+  { to: '/webhooks', label: 'Webhooks & Events', icon: Webhook, end: false, keywords: 'logs events callbacks' },
+  { to: '/billing', label: 'Billing & Quotas', icon: CreditCard, end: false, keywords: 'plan upgrade usage' },
   { to: '/profile', label: 'Profile & Account', icon: UserIcon, end: false, keywords: 'user password settings security' },
 ] as const;
 
@@ -88,6 +89,7 @@ function DashboardShell() {
   const [dark, setDark] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [fullScreen, setFullScreen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [manualUser, setManualUser] = useState<AuthUser | null>(null);
@@ -183,8 +185,10 @@ function DashboardShell() {
   };
 
   return (
+    <WorkspaceLayoutContext.Provider value={{ fullScreen, setFullScreen }}>
     <div className="flex min-h-screen flex-col md:flex-row bg-[var(--color-bg)] text-[var(--color-text)]">
       {/* Mobile Header */}
+      {!fullScreen && (
       <header className="flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3.5 md:hidden">
         <div className="flex items-center gap-2.5 text-base font-bold tracking-tight">
           <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--color-brand)] text-white">
@@ -201,8 +205,10 @@ function DashboardShell() {
           {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </Button>
       </header>
+      )}
 
       {/* Sidebar */}
+      {!fullScreen && (
       <aside
         className={`${
           mobileNavOpen ? 'flex' : 'hidden'
@@ -318,7 +324,10 @@ function DashboardShell() {
               `flex items-center ${
                 sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3'
               } rounded-xl py-2.5 text-[15px] transition-colors ${
-                isActive || location.pathname.startsWith('/domains')
+                isActive ||
+                ['/domains', '/mailboxes', '/credentials', '/webhooks', '/billing'].some((prefix) =>
+                  location.pathname.startsWith(prefix)
+                )
                   ? 'bg-[var(--color-surface-muted)] font-semibold text-[var(--color-text)]'
                   : 'font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]/60 hover:text-[var(--color-text)]'
               }`
@@ -396,31 +405,46 @@ function DashboardShell() {
           )}
         </div>
       </aside>
+      )}
 
       {/* Main Content */}
-      <main className="flex min-w-0 flex-1 flex-col md:pt-2.5 md:pr-2.5 md:pb-2.5">
-        <div className="flex flex-1 flex-col overflow-hidden bg-[var(--color-surface)] md:rounded-2xl md:border md:border-[var(--color-border)]">
-          <header className="flex items-center justify-between gap-4 border-b border-[var(--color-border)] px-6 py-4">
-            <h1 className="text-[18px] font-semibold tracking-tight text-[var(--color-text)]">
-              {(() => {
-                const p = location.pathname;
-                if (p === '/') return activeUser ? `Welcome back, ${activeUser.fullName}` : 'Dashboard';
-                if (p.startsWith('/subscribers')) return 'Subscribers';
-                if (p.startsWith('/broadcasts')) return 'Broadcasts';
-                if (p.startsWith('/mailboxes')) return 'Mailboxes';
-                if (p.startsWith('/credentials')) return 'Developer Center';
-                if (p.startsWith('/webhooks')) return 'Webhooks & Events';
-                if (p.startsWith('/billing')) return 'Billing & Quotas';
-                if (p.startsWith('/settings')) return 'Settings';
-                if (p.startsWith('/domains')) return 'Domain & DNS';
-                if (p.startsWith('/profile')) return 'Profile & Account';
-                return 'FastConnect';
-              })()}
-            </h1>
-          </header>
+      <main
+        className={
+          fullScreen
+            ? 'flex min-w-0 flex-1 flex-col bg-[var(--color-surface)]'
+            : 'flex min-w-0 flex-1 flex-col md:pt-2.5 md:pr-2.5 md:pb-2.5'
+        }
+      >
+        <div
+          className={
+            fullScreen
+              ? 'flex flex-1 flex-col bg-[var(--color-surface)]'
+              : 'flex flex-1 flex-col overflow-hidden bg-[var(--color-surface)] md:rounded-2xl md:border md:border-[var(--color-border)]'
+          }
+        >
+          {!fullScreen && (
+            <header className="flex items-center justify-between gap-4 border-b border-[var(--color-border)] px-6 py-4">
+              <h1 className="text-[18px] font-semibold tracking-tight text-[var(--color-text)]">
+                {(() => {
+                  const p = location.pathname;
+                  if (p === '/') return activeUser ? `Welcome back, ${activeUser.fullName}` : 'Dashboard';
+                  if (p.startsWith('/subscribers')) return 'Subscribers';
+                  if (p.startsWith('/broadcasts')) return 'Broadcasts';
+                  if (p.startsWith('/mailboxes')) return 'Mailboxes';
+                  if (p.startsWith('/credentials')) return 'Developer Center';
+                  if (p.startsWith('/webhooks')) return 'Webhooks & Events';
+                  if (p.startsWith('/billing')) return 'Billing & Quotas';
+                  if (p.startsWith('/settings')) return 'Settings';
+                  if (p.startsWith('/domains')) return 'Domain & DNS';
+                  if (p.startsWith('/profile')) return 'Profile & Account';
+                  return 'FastConnect';
+                })()}
+              </h1>
+            </header>
+          )}
 
-          <div className="flex-1 p-5 md:p-7">
-            <div className="mx-auto max-w-6xl">
+          <div className={fullScreen ? 'flex-1' : 'flex-1 p-5 md:p-7'}>
+            <div className={fullScreen ? 'h-full' : 'mx-auto max-w-6xl'}>
               <Routes>
                 <Route path="/" element={<OverviewView />} />
                 <Route path="/domains" element={<DomainsView />} />
@@ -511,6 +535,7 @@ function DashboardShell() {
         </div>
       )}
     </div>
+    </WorkspaceLayoutContext.Provider>
   );
 }
 

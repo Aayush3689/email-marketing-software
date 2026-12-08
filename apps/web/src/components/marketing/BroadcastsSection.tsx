@@ -2,10 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppDialog, Badge, Button, Card, EmptyState, Input, Skeleton } from '@mail/ui';
 import type { BroadcastAnalyticsSummary } from '@mail/shared-types';
 import {
+  ArrowLeft,
   BarChart3,
   Calendar,
   Copy,
   Info,
+  LayoutTemplate,
   Pause,
   Pencil,
   Play,
@@ -19,6 +21,9 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { api, type CampaignItem } from '../../lib/api.js';
 import { BroadcastComposerWorkspace } from './BroadcastComposerWorkspace.js';
+import { BUILT_IN_STARTER_TEMPLATES } from './starterTemplates.js';
+import type { SelectedBroadcastTemplatePayload } from './TemplatesStudioSection.js';
+import { TemplateThumbnail } from './TemplateThumbnail.js';
 import { clearLocalDraftRecovery } from './useBroadcastDraftAutosave.js';
 
 const STATUS_BADGE: Record<CampaignItem['status'], 'neutral' | 'brand' | 'warning' | 'success' | 'danger'> = {
@@ -174,7 +179,17 @@ export function BroadcastAnalyticsPanel({
   );
 }
 
-export function BroadcastsSection({ initialMode = 'broadcasts' }: { initialMode?: 'broadcasts' | 'analytics' }) {
+export function BroadcastsSection({
+  initialMode = 'broadcasts',
+  onOpenTemplates,
+  pendingTemplate,
+  onClearPendingTemplate,
+}: {
+  initialMode?: 'broadcasts' | 'analytics';
+  onOpenTemplates?: () => void;
+  pendingTemplate?: SelectedBroadcastTemplatePayload | null;
+  onClearPendingTemplate?: () => void;
+}) {
   const qc = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<'all' | CampaignItem['status']>('all');
   const [search, setSearch] = useState('');
@@ -183,7 +198,7 @@ export function BroadcastsSection({ initialMode = 'broadcasts' }: { initialMode?
   const [deleteTarget, setDeleteTarget] = useState<CampaignItem | null>(null);
 
   // Full-width composer workspace state (persisted across accidental refresh via sessionStorage)
-  const [composerMode, setComposerMode] = useState<'closed' | 'new' | 'edit'>(() => {
+  const [composerMode, setComposerMode] = useState<'closed' | 'pick-template' | 'new' | 'edit'>(() => {
     try {
       const savedMode = sessionStorage.getItem('fastconnect_broadcast_composer_mode');
       return savedMode === 'new' || savedMode === 'edit' ? savedMode : 'closed';
@@ -192,9 +207,22 @@ export function BroadcastsSection({ initialMode = 'broadcasts' }: { initialMode?
     }
   });
   const [composerCampaign, setComposerCampaign] = useState<CampaignItem | null>(null);
+  const [selectedTemplate, setSelectedTemplate] = useState<SelectedBroadcastTemplatePayload | null>(null);
+  const [templateFilter, setTemplateFilter] = useState<'all' | 'starter' | 'saved'>('all');
 
   const domainsQuery = useQuery({ queryKey: ['domains'], queryFn: () => api.listDomains() });
   const campaignsQuery = useQuery({ queryKey: ['campaigns'], queryFn: () => api.listCampaigns() });
+  const templatesQuery = useQuery({ queryKey: ['templates', false], queryFn: () => api.listTemplates(false) });
+
+  // If user launched a broadcast directly from Templates tab, open composer immediately with it
+  useEffect(() => {
+    if (pendingTemplate) {
+      setSelectedTemplate(pendingTemplate);
+      setComposerCampaign(null);
+      setComposerMode('new');
+      onClearPendingTemplate?.();
+    }
+  }, [pendingTemplate, onClearPendingTemplate]);
 
   const allDomains = domainsQuery.data?.domains ?? [];
   const campaigns = campaignsQuery.data?.campaigns ?? [];
@@ -218,6 +246,14 @@ export function BroadcastsSection({ initialMode = 'broadcasts' }: { initialMode?
 
   const openNewComposer = () => {
     setComposerCampaign(null);
+    setSelectedTemplate(null);
+    setTemplateFilter('all');
+    setComposerMode('pick-template');
+  };
+
+  const launchComposerWithTemplate = (tpl: SelectedBroadcastTemplatePayload) => {
+    setSelectedTemplate(tpl);
+    setComposerCampaign(null);
     setComposerMode('new');
     try {
       sessionStorage.setItem('fastconnect_broadcast_composer_mode', 'new');
@@ -228,6 +264,7 @@ export function BroadcastsSection({ initialMode = 'broadcasts' }: { initialMode?
   };
 
   const openEditComposer = (campaign: CampaignItem) => {
+    setSelectedTemplate(null);
     setComposerCampaign(campaign);
     setComposerMode('edit');
     try {
@@ -241,6 +278,7 @@ export function BroadcastsSection({ initialMode = 'broadcasts' }: { initialMode?
   const closeComposer = () => {
     setComposerMode('closed');
     setComposerCampaign(null);
+    setSelectedTemplate(null);
     try {
       sessionStorage.removeItem('fastconnect_broadcast_composer_mode');
       sessionStorage.removeItem('fastconnect_active_broadcast_id');
@@ -289,10 +327,143 @@ export function BroadcastsSection({ initialMode = 'broadcasts' }: { initialMode?
     onError: (err) => toast.error(err instanceof Error ? err.message : 'Delete failed'),
   });
 
-  if (composerMode !== 'closed') {
+  if (composerMode === 'pick-template') {
+    const savedTemplates = templatesQuery.data?.templates ?? [];
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border)] pb-4">
+          <div className="flex items-center gap-3">
+            <Button variant="ghost" size="sm" onClick={closeComposer}>
+              <ArrowLeft className="h-4 w-4" /> Back to Broadcasts
+            </Button>
+            <div className="h-4 w-px bg-[var(--color-border)]" />
+            <h2 className="text-lg font-semibold text-[var(--color-text)]">
+              Choose a template for your broadcast
+            </h2>
+          </div>
+          {onOpenTemplates && (
+            <Button variant="secondary" size="sm" onClick={onOpenTemplates}>
+              <LayoutTemplate className="h-4 w-4" /> Manage templates
+            </Button>
+          )}
+        </div>
+
+        <div className="grid gap-6 md:grid-cols-[200px_1fr]">
+          <div className="space-y-1">
+            {[
+              { id: 'all' as const, label: 'All templates' },
+              { id: 'starter' as const, label: 'Starter points' },
+              { id: 'saved' as const, label: `Saved templates (${savedTemplates.length})` },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTemplateFilter(item.id)}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors cursor-pointer ${
+                  templateFilter === item.id
+                    ? 'bg-[var(--color-surface-muted)] font-semibold text-[var(--color-text)]'
+                    : 'text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]/60 hover:text-[var(--color-text)]'
+                }`}
+              >
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-6">
+            {templateFilter !== 'saved' && (
+              <div className="space-y-3">
+                <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+                  Starting points
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  {BUILT_IN_STARTER_TEMPLATES.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() =>
+                        launchComposerWithTemplate({
+                          name: st.name,
+                          subject: st.subject,
+                          previewText: st.previewText,
+                          blocks: st.blocks,
+                          htmlBody: st.htmlBody,
+                          textBody: st.textBody,
+                        })
+                      }
+                      className="group flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-left transition-all hover:border-[var(--color-brand)] hover:shadow-md cursor-pointer"
+                    >
+                      <TemplateThumbnail htmlBody={st.htmlBody} title={st.name} heightClass="h-40" />
+                      <div className="mt-3 text-sm font-semibold text-[var(--color-text)] group-hover:text-[var(--color-brand)]">
+                        {st.name}
+                      </div>
+                      <div className="mt-0.5 text-xs text-[var(--color-text-muted)] line-clamp-2">
+                        {st.description}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {templateFilter !== 'starter' && (
+              <div className="space-y-3">
+                <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+                  Your saved templates ({savedTemplates.length})
+                </div>
+                {savedTemplates.length === 0 ? (
+                  <Card className="p-6 text-center text-xs text-[var(--color-text-muted)]">
+                    No saved custom templates yet. Pick a starter point above or create reusable templates in Templates.
+                  </Card>
+                ) : (
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    {savedTemplates.map((t) => {
+                      const ver =
+                        t.versions.find((v) => v.versionNumber === t.activeVersion) ??
+                        t.versions[t.versions.length - 1];
+                      if (!ver) return null;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() =>
+                            launchComposerWithTemplate({
+                              templateId: t.id,
+                              name: t.name,
+                              subject: ver.subject,
+                              previewText: ver.previewText ?? '',
+                              blocks: ver.blocksJson ?? [],
+                              htmlBody: ver.htmlBody,
+                              textBody: ver.textBody,
+                            })
+                          }
+                          className="group flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-left transition-all hover:border-[var(--color-brand)] hover:shadow-md cursor-pointer"
+                        >
+                          <TemplateThumbnail htmlBody={ver.htmlBody} title={t.name} heightClass="h-40" />
+                          <div className="mt-3 text-sm font-semibold text-[var(--color-text)] group-hover:text-[var(--color-brand)]">
+                            {t.name}
+                          </div>
+                          <div className="mt-0.5 text-xs text-[var(--color-text-muted)] truncate">
+                            {ver.subject || t.category}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (composerMode === 'new' || composerMode === 'edit') {
     return (
       <BroadcastComposerWorkspace
         initialCampaign={composerCampaign}
+        initialTemplate={selectedTemplate}
         onBack={closeComposer}
         onCampaignSaved={(saved) => setComposerCampaign(saved)}
       />
@@ -387,9 +558,16 @@ export function BroadcastsSection({ initialMode = 'broadcasts' }: { initialMode?
           </div>
         </div>
 
-        <Button onClick={openNewComposer}>
-          <Plus className="h-4 w-4" /> Create Broadcast
-        </Button>
+        <div className="flex items-center gap-2">
+          {onOpenTemplates && (
+            <Button variant="secondary" onClick={onOpenTemplates}>
+              <LayoutTemplate className="h-4 w-4" /> Templates
+            </Button>
+          )}
+          <Button onClick={openNewComposer}>
+            <Plus className="h-4 w-4" /> New broadcast
+          </Button>
+        </div>
       </div>
 
       {activeAnalyticsCampaign && (
@@ -409,7 +587,7 @@ export function BroadcastsSection({ initialMode = 'broadcasts' }: { initialMode?
             description="Create a broadcast to compose an email in the full-width editor, target central tags or segments, and send safely."
             action={
               <Button onClick={openNewComposer}>
-                <Plus className="h-4 w-4" /> Create Broadcast
+                <Plus className="h-4 w-4" /> New broadcast
               </Button>
             }
           />

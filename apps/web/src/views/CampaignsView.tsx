@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
+import { useWorkspaceLayout } from '../lib/workspaceLayout.js';
 import { BroadcastsSection } from '../components/marketing/BroadcastsSection.js';
 import {
   ImportExportWizardSection,
@@ -28,7 +29,10 @@ import {
   CustomFieldsSection,
   TagsSection,
 } from '../components/marketing/TagsAndFieldsSection.js';
-import { TemplatesStudioSection } from '../components/marketing/TemplatesStudioSection.js';
+import {
+  type SelectedBroadcastTemplatePayload,
+  TemplatesStudioSection,
+} from '../components/marketing/TemplatesStudioSection.js';
 
 type AudienceTab = 'subscribers' | 'tags' | 'segments' | 'custom-fields' | 'import-export' | 'suppressions';
 type MarketingTab = 'broadcasts' | 'sequences' | 'sender-identities' | 'templates' | 'analytics';
@@ -38,7 +42,9 @@ export interface CampaignsViewProps {
 }
 
 export function CampaignsView({ mode }: CampaignsViewProps) {
+  const { fullScreen } = useWorkspaceLayout();
   const [audienceTab, setAudienceTab] = useState<AudienceTab>('subscribers');
+  const [pendingTemplate, setPendingTemplate] = useState<SelectedBroadcastTemplatePayload | null>(null);
   const [marketingTab, setMarketingTab] = useState<MarketingTab>(() => {
     try {
       const initial = sessionStorage.getItem('fastconnect_marketing_initial_tab');
@@ -161,66 +167,85 @@ export function CampaignsView({ mode }: CampaignsViewProps) {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <p className="text-sm text-[var(--color-text-muted)]">
-          Compose, schedule, and analyze email broadcasts, drip sequences, sender identities, and templates.
-        </p>
-        <div className="flex flex-wrap gap-3">
-          <Card
-            onClick={() => setMarketingTab('broadcasts')}
-            className="cursor-pointer px-4 py-2.5 hover:border-[var(--color-brand)] transition-colors"
-          >
-            <div className="flex items-center gap-3">
-              <Send className="h-4 w-4 text-[var(--color-text-muted)]" />
-              <div>
-                <div className="text-[11px] font-medium text-[var(--color-text-muted)]">Broadcasts</div>
-                <div className="text-lg font-semibold leading-tight text-[var(--color-text)]">
-                  {campaignsSummary.data?.campaigns.length ?? '—'}
+    <div className={fullScreen ? 'min-h-screen' : 'space-y-6'}>
+      {!fullScreen && (
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <p className="text-sm text-[var(--color-text-muted)]">
+            Compose, schedule, and analyze email broadcasts, drip sequences, sender identities, and templates.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <Card
+              onClick={() => setMarketingTab('broadcasts')}
+              className="cursor-pointer px-4 py-2.5 hover:border-[var(--color-brand)] transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <Send className="h-4 w-4 text-[var(--color-text-muted)]" />
+                <div>
+                  <div className="text-[11px] font-medium text-[var(--color-text-muted)]">Broadcasts</div>
+                  <div className="text-lg font-semibold leading-tight text-[var(--color-text)]">
+                    {campaignsSummary.data?.campaigns.length ?? '—'}
+                  </div>
                 </div>
               </div>
-            </div>
-          </Card>
-          <Card
-            onClick={() => setMarketingTab('sequences')}
-            className="cursor-pointer px-4 py-2.5 hover:border-[var(--color-brand)] transition-colors"
-          >
-            <div className="flex items-center gap-3">
-              <ListOrdered className="h-4 w-4 text-[var(--color-text-muted)]" />
-              <div>
-                <div className="text-[11px] font-medium text-[var(--color-text-muted)]">Sequences</div>
-                <div className="text-lg font-semibold leading-tight text-[var(--color-text)]">
-                  {sequencesSummary.data?.sequences.length ?? '—'}
+            </Card>
+            <Card
+              onClick={() => setMarketingTab('sequences')}
+              className="cursor-pointer px-4 py-2.5 hover:border-[var(--color-brand)] transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <ListOrdered className="h-4 w-4 text-[var(--color-text-muted)]" />
+                <div>
+                  <div className="text-[11px] font-medium text-[var(--color-text-muted)]">Sequences</div>
+                  <div className="text-lg font-semibold leading-tight text-[var(--color-text)]">
+                    {sequencesSummary.data?.sequences.length ?? '—'}
+                  </div>
                 </div>
               </div>
-            </div>
-          </Card>
+            </Card>
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="space-y-5">
-        <div className="inline-flex flex-wrap gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-1">
-          <button type="button" onClick={() => setMarketingTab('broadcasts')} className={subNavTabClass(marketingTab === 'broadcasts')}>
-            <Send className="h-3.5 w-3.5" /> Broadcasts
-          </button>
-          <button type="button" onClick={() => setMarketingTab('sequences')} className={subNavTabClass(marketingTab === 'sequences')}>
-            <ListOrdered className="h-3.5 w-3.5" /> Sequences
-          </button>
-          <button type="button" onClick={() => setMarketingTab('sender-identities')} className={subNavTabClass(marketingTab === 'sender-identities')}>
-            <MailCheck className="h-3.5 w-3.5" /> Sender Identities
-          </button>
-          <button type="button" onClick={() => setMarketingTab('templates')} className={subNavTabClass(marketingTab === 'templates')}>
-            <FileCode2 className="h-3.5 w-3.5" /> Templates
-          </button>
-          <button type="button" onClick={() => setMarketingTab('analytics')} className={subNavTabClass(marketingTab === 'analytics')}>
-            <BarChart3 className="h-3.5 w-3.5" /> Campaign Analytics
-          </button>
-        </div>
+      <div className={fullScreen ? 'min-h-screen' : 'space-y-5'}>
+        {!fullScreen && (
+          <div className="inline-flex flex-wrap gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-1">
+            <button type="button" onClick={() => setMarketingTab('broadcasts')} className={subNavTabClass(marketingTab === 'broadcasts')}>
+              <Send className="h-3.5 w-3.5" /> Broadcasts
+            </button>
+            <button type="button" onClick={() => setMarketingTab('sequences')} className={subNavTabClass(marketingTab === 'sequences')}>
+              <ListOrdered className="h-3.5 w-3.5" /> Sequences
+            </button>
+            <button type="button" onClick={() => setMarketingTab('sender-identities')} className={subNavTabClass(marketingTab === 'sender-identities')}>
+              <MailCheck className="h-3.5 w-3.5" /> Sender Identities
+            </button>
+            <button type="button" onClick={() => setMarketingTab('templates')} className={subNavTabClass(marketingTab === 'templates')}>
+              <FileCode2 className="h-3.5 w-3.5" /> Templates
+            </button>
+            <button type="button" onClick={() => setMarketingTab('analytics')} className={subNavTabClass(marketingTab === 'analytics')}>
+              <BarChart3 className="h-3.5 w-3.5" /> Campaign Analytics
+            </button>
+          </div>
+        )}
 
-        {marketingTab === 'broadcasts' && <BroadcastsSection initialMode="broadcasts" />}
+        {marketingTab === 'broadcasts' && (
+          <BroadcastsSection
+            initialMode="broadcasts"
+            onOpenTemplates={() => setMarketingTab('templates')}
+            pendingTemplate={pendingTemplate}
+            onClearPendingTemplate={() => setPendingTemplate(null)}
+          />
+        )}
         {marketingTab === 'sequences' && <SequencesSection />}
         {marketingTab === 'sender-identities' && <SenderIdentitiesSection />}
-        {marketingTab === 'templates' && <TemplatesStudioSection />}
+        {marketingTab === 'templates' && (
+          <TemplatesStudioSection
+            onBackToBroadcasts={() => setMarketingTab('broadcasts')}
+            onUseTemplateInBroadcast={(tpl) => {
+              setPendingTemplate(tpl);
+              setMarketingTab('broadcasts');
+            }}
+          />
+        )}
         {marketingTab === 'analytics' && <BroadcastsSection initialMode="analytics" />}
       </div>
     </div>
