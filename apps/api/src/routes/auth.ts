@@ -423,7 +423,7 @@ export function createAuthRouter(deps: {
     }
     res.json({
       secret,
-      otpauthUri: buildOtpAuthUri(user.email, 'MailForge Admin', secret),
+      otpauthUri: buildOtpAuthUri(user.email, 'FastConnect Admin', secret),
       mfaEnabled: user.mfaEnabled,
     });
   });

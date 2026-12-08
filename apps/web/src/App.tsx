@@ -152,7 +152,7 @@ function DashboardShell() {
               <MailCheck className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-sm font-semibold leading-tight">MailForge</div>
+              <div className="text-sm font-semibold leading-tight">FastConnect</div>
               <div className="text-[11px] text-[var(--color-text-muted)]">Developer Console</div>
             </div>
           </div>

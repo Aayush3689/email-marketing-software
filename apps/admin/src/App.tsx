@@ -98,7 +98,7 @@ function AdminShell() {
       <header className="flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 md:hidden">
         <div className="flex items-center gap-2 text-sm font-semibold">
           <ShieldCheck className="h-4 w-4 text-rose-500" />
-          <span>MailForge Ops</span>
+          <span>FastConnect Ops</span>
         </div>
         <Button variant="ghost" size="icon" onClick={() => setMobileNavOpen((v) => !v)} aria-label="Toggle navigation">
           {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
@@ -116,7 +116,7 @@ function AdminShell() {
               <ShieldCheck className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-sm font-semibold leading-tight">MailForge Ops</div>
+              <div className="text-sm font-semibold leading-tight">FastConnect Ops</div>
               <div className="text-[11px] text-[var(--color-text-muted)]">Platform Super Admin</div>
             </div>
           </div>
