@@ -231,7 +231,7 @@ export class PgEmailSubmissionStore implements EmailSubmissionStore {
       }
 
       const messageId = uuidv7();
-      const senderDomain = params.from.split('@')[1]?.toLowerCase() ?? 'mail.platform.local';
+      const senderDomain = extractEmailDomain(params.from);
       const msgIdHeader = `<${messageId}@${senderDomain}>`;
       const effectiveEnvelopeFrom = params.envelopeFrom ?? params.from;
       const effectiveSource = params.sourceType ?? 'api';
@@ -351,6 +351,112 @@ function stripHeaderControls(value: string): string {
   return value.replace(/[\r\n\0]+/g, ' ').trim();
 }
 
+export function extractBareEmailAddress(raw: string): string {
+  const clean = stripHeaderControls(raw);
+  const angleMatch = /<([^<>@\s]+@[^<>@\s]+)>/.exec(clean);
+  if (angleMatch?.[1]) {
+    return angleMatch[1].trim();
+  }
+  return clean.replace(/^[<\s]+|[>\s]+$/g, '');
+}
+
+export function extractEmailDomain(raw: string): string {
+  const bare = extractBareEmailAddress(raw);
+  const atIdx = bare.lastIndexOf('@');
+  if (atIdx < 0) return 'mail.platform.local';
+  const candidate = bare
+    .slice(atIdx + 1)
+    .toLowerCase()
+    .replace(/[^a-z0-9.-]/g, '')
+    .replace(/^\.+|\.+$/g, '');
+  return candidate || 'mail.platform.local';
+}
+
+export function formatRfc5322AddressHeader(emailOrHeader: string, displayName?: string | null): string {
+  const clean = stripHeaderControls(emailOrHeader);
+  const angleMatch = /^(.*)<([^<>@\s]+@[^<>@\s]+)>$/.exec(clean);
+  const bareEmail = extractBareEmailAddress(angleMatch?.[2] ?? clean);
+  const resolvedName = stripHeaderControls(displayName ?? angleMatch?.[1] ?? '');
+
+  if (!resolvedName) {
+    return bareEmail;
+  }
+
+  let safeName = resolvedName;
+  if (safeName.startsWith('"') && safeName.endsWith('"') && safeName.length >= 2) {
+    safeName = safeName.slice(1, -1).replace(/\\(.)/g, '$1').trim();
+  }
+  if (!safeName) {
+    return bareEmail;
+  }
+  if (/[^\x20-\x7E]/.test(safeName)) {
+    const encoded = Buffer.from(safeName, 'utf8').toString('base64');
+    return `=?UTF-8?B?${encoded}?= <${bareEmail}>`;
+  }
+  if (/[()<>\[\]:;@\\,."]/.test(safeName)) {
+    const escaped = safeName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return `"${escaped}" <${bareEmail}>`;
+  }
+  return `${safeName} <${bareEmail}>`;
+}
+
+function encodeSubjectHeader(subject: string): string {
+  const clean = stripHeaderControls(subject);
+  if (/[^\x20-\x7E]/.test(clean)) {
+    return `=?UTF-8?B?${Buffer.from(clean, 'utf8').toString('base64')}?=`;
+  }
+  return clean;
+}
+
+function formatRfc5322MessageId(fromHeader: string, explicitMsgId?: string): string {
+  const domain = extractEmailDomain(fromHeader);
+  if (explicitMsgId) {
+    const stripped = stripHeaderControls(explicitMsgId).replace(/^[<\s]+|[>\s]+$/g, '');
+    if (/^[^<>@\s]+@[a-zA-Z0-9.-]+$/.test(stripped)) {
+      return `<${stripped}>`;
+    }
+  }
+  return `<${uuidv7()}@${domain}>`;
+}
+
+export function encodeQuotedPrintable(rawText: string): string {
+  const crlf = rawText.replace(/\r\n|\r|\n/g, '\r\n');
+  const logicalLines = crlf.split('\r\n');
+  const encodedLines: string[] = [];
+
+  for (const line of logicalLines) {
+    const bytes = Buffer.from(line, 'utf8');
+    let current = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      const b = bytes[i]!;
+      const isLastByte = i === bytes.length - 1;
+      const isLineStartDot = (i === 0 || current.length === 0) && b === 0x2e;
+      const isTrailingWs = isLastByte && (b === 0x20 || b === 0x09);
+      const mustEncode =
+        b === 0x3d || // '='
+        (b < 0x20 && b !== 0x09) ||
+        b >= 0x7f ||
+        isLineStartDot ||
+        isTrailingWs;
+
+      const token = mustEncode
+        ? `=${b.toString(16).toUpperCase().padStart(2, '0')}`
+        : String.fromCharCode(b);
+
+      if (current.length + token.length > 75) {
+        encodedLines.push(`${current}=`);
+        // Guard leading '.' after soft line wrap as well
+        current = token === '.' ? '=2E' : token;
+      } else {
+        current += token;
+      }
+    }
+    encodedLines.push(current);
+  }
+
+  return encodedLines.join('\r\n');
+}
+
 export interface EmailMimeAttachment {
   filename: string;
   contentType: string;
@@ -381,15 +487,14 @@ export function buildBasicRfc5322Mime(input: {
 }): Buffer {
   const altBoundary = `----=_Alt_${createHash('sha256').update(uuidv7()).digest('hex').slice(0, 16)}`;
   const mixedBoundary = `----=_Mix_${createHash('sha256').update(uuidv7()).digest('hex').slice(0, 16)}`;
-  const senderDomain = input.from.split('@')[1]?.toLowerCase() ?? 'mail.platform.local';
   const lines = [
-    `From: ${stripHeaderControls(input.from)}`,
+    `From: ${formatRfc5322AddressHeader(input.from)}`,
     `To: ${input.to.map(stripHeaderControls).join(', ')}`,
     ...(input.cc && input.cc.length > 0 ? [`Cc: ${input.cc.map(stripHeaderControls).join(', ')}`] : []),
-    ...(input.replyTo ? [`Reply-To: ${stripHeaderControls(input.replyTo)}`] : []),
-    `Subject: ${stripHeaderControls(input.subject)}`,
+    ...(input.replyTo ? [`Reply-To: ${formatRfc5322AddressHeader(input.replyTo)}`] : []),
+    `Subject: ${encodeSubjectHeader(input.subject)}`,
     `Date: ${new Date().toUTCString()}`,
-    `Message-ID: ${input.messageIdHeader ?? `<${uuidv7()}@${senderDomain}>`}`,
+    `Message-ID: ${formatRfc5322MessageId(input.from, input.messageIdHeader)}`,
     'MIME-Version: 1.0',
   ];
 
@@ -406,13 +511,39 @@ export function buildBasicRfc5322Mime(input: {
   const bodyLines: string[] = [];
   if (input.html && input.text) {
     bodyLines.push(`Content-Type: multipart/alternative; boundary="${altBoundary}"`, '');
-    bodyLines.push(`--${altBoundary}`, 'Content-Type: text/plain; charset=utf-8', '', input.text, '');
-    bodyLines.push(`--${altBoundary}`, 'Content-Type: text/html; charset=utf-8', '', input.html, '');
+    bodyLines.push(
+      `--${altBoundary}`,
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: quoted-printable',
+      '',
+      encodeQuotedPrintable(input.text),
+      ''
+    );
+    bodyLines.push(
+      `--${altBoundary}`,
+      'Content-Type: text/html; charset=utf-8',
+      'Content-Transfer-Encoding: quoted-printable',
+      '',
+      encodeQuotedPrintable(input.html),
+      ''
+    );
     bodyLines.push(`--${altBoundary}--`, '');
   } else if (input.html) {
-    bodyLines.push('Content-Type: text/html; charset=utf-8', '', input.html, '');
+    bodyLines.push(
+      'Content-Type: text/html; charset=utf-8',
+      'Content-Transfer-Encoding: quoted-printable',
+      '',
+      encodeQuotedPrintable(input.html),
+      ''
+    );
   } else {
-    bodyLines.push('Content-Type: text/plain; charset=utf-8', '', input.text ?? '', '');
+    bodyLines.push(
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: quoted-printable',
+      '',
+      encodeQuotedPrintable(input.text ?? ''),
+      ''
+    );
   }
 
   const attachments = input.attachments ?? [];

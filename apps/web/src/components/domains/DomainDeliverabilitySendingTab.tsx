@@ -9,6 +9,16 @@ export function DomainDeliverabilityTab({ detail }: { detail: DomainDetailRespon
   const { domain, deliverability, infra, diagnostics } = detail;
   const ptrRec = diagnostics.records.find((r) => r.id === 'ptr');
   const activeKeyInMta = infra.mtaLoadedSelectors.includes(domain.activeDkimSelector ?? 'mp1');
+  const dkimDeliveryFailure = useMemo(
+    () =>
+      deliverability?.recentFailures.find(
+        (f) =>
+          f.enhancedCode === '5.7.15' ||
+          f.enhancedCode === '4.7.15' ||
+          (f.smtpResponse?.includes('DKIM_') ?? false)
+      ) ?? null,
+    [deliverability]
+  );
 
   return (
     <div className="space-y-5">
@@ -18,6 +28,22 @@ export function DomainDeliverabilityTab({ detail }: { detail: DomainDetailRespon
           Live authentication alignment, SMTP infrastructure signals, and 30-day delivery outcomes.
         </p>
       </div>
+
+      {dkimDeliveryFailure && (
+        <div className="flex items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-800 dark:text-red-300">
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-semibold">DKIM Signing Blocked Outbound Delivery</div>
+            <div className="mt-0.5 text-[11px] break-all">
+              {dkimDeliveryFailure.smtpResponse || 'DKIM signing failed and unsigned delivery was prevented.'}
+            </div>
+            <div className="mt-1 text-[11px]">
+              Verify active key status under <strong>DNS Setup</strong>, confirm DNS matches the active selector, and verify{' '}
+              <code className="font-mono">DKIM_KEK_HEX</code> matches the stored key encryption version.
+            </div>
+          </div>
+        </div>
+      )}
 
       {domain.sendingEnabled && !activeKeyInMta && infra.mtaNodeId && (
         <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">

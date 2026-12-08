@@ -37,6 +37,7 @@ pub struct MetricsRegistry {
     pub dkim_signing_attempts_total: IntCounterVec,
     pub dkim_signing_successes_total: IntCounterVec,
     pub dkim_signing_failures_total: IntCounterVec,
+    pub dkim_signing_duration_seconds: HistogramVec,
     pub dkim_key_reload_total: IntCounterVec,
 }
 
@@ -94,35 +95,6 @@ impl MetricsRegistry {
             ]),
             &["stage", "pool"],
         )?;
-        let dkim_signing_attempts_total = IntCounterVec::new(
-            Opts::new(
-                "mta_dkim_signing_attempts_total",
-                "Total outbound DKIM signing attempts by algorithm and domain policy",
-            ),
-            &["algorithm", "policy"],
-        )?;
-        let dkim_signing_successes_total = IntCounterVec::new(
-            Opts::new(
-                "mta_dkim_signing_successes_total",
-                "Total successful outbound DKIM signatures",
-            ),
-            &["algorithm"],
-        )?;
-        let dkim_signing_failures_total = IntCounterVec::new(
-            Opts::new(
-                "mta_dkim_signing_failures_total",
-                "Total outbound DKIM signing failures by reason (never includes secret values)",
-            ),
-            &["reason"],
-        )?;
-        let dkim_key_reload_total = IntCounterVec::new(
-            Opts::new(
-                "mta_dkim_key_reload_total",
-                "Total DKIM key ring reload attempts from PostgreSQL",
-            ),
-            &["outcome"],
-        )?;
-
         registry.register(Box::new(smtp_active_connections.clone()))?;
         registry.register(Box::new(outbound_active_workers.clone()))?;
         registry.register(Box::new(node_boots_total.clone()))?;
@@ -130,10 +102,14 @@ impl MetricsRegistry {
         registry.register(Box::new(pool_connections_reused_total.clone()))?;
         registry.register(Box::new(adaptive_throttles_total.clone()))?;
         registry.register(Box::new(stage_latency_seconds.clone()))?;
-        registry.register(Box::new(dkim_signing_attempts_total.clone()))?;
-        registry.register(Box::new(dkim_signing_successes_total.clone()))?;
-        registry.register(Box::new(dkim_signing_failures_total.clone()))?;
-        registry.register(Box::new(dkim_key_reload_total.clone()))?;
+
+        let (
+            dkim_signing_attempts_total,
+            dkim_signing_successes_total,
+            dkim_signing_failures_total,
+            dkim_signing_duration_seconds,
+            dkim_key_reload_total,
+        ) = register_dkim_metrics(&registry)?;
 
         Ok(Self {
             registry,
@@ -147,6 +123,7 @@ impl MetricsRegistry {
             dkim_signing_attempts_total,
             dkim_signing_successes_total,
             dkim_signing_failures_total,
+            dkim_signing_duration_seconds,
             dkim_key_reload_total,
         })
     }
@@ -198,6 +175,12 @@ impl MetricsRegistry {
             .inc();
     }
 
+    pub fn observe_dkim_signing_duration(&self, algorithm: &str, seconds: f64) {
+        self.dkim_signing_duration_seconds
+            .with_label_values(&[algorithm])
+            .observe(seconds);
+    }
+
     pub fn record_dkim_reload(&self, outcome: &str) {
         self.dkim_key_reload_total
             .with_label_values(&[outcome])
@@ -215,6 +198,59 @@ impl MetricsRegistry {
         encoder.encode(&metric_families, &mut buf)?;
         Ok(String::from_utf8(buf)?)
     }
+}
+
+fn register_dkim_metrics(
+    registry: &Registry,
+) -> Result<(
+    IntCounterVec,
+    IntCounterVec,
+    IntCounterVec,
+    HistogramVec,
+    IntCounterVec,
+)> {
+    let attempts = IntCounterVec::new(
+        Opts::new(
+            "mta_dkim_signing_attempts_total",
+            "Total outbound DKIM signing attempts by algorithm and domain policy",
+        ),
+        &["algorithm", "policy"],
+    )?;
+    let successes = IntCounterVec::new(
+        Opts::new(
+            "mta_dkim_signing_successes_total",
+            "Total successful outbound DKIM signatures",
+        ),
+        &["algorithm"],
+    )?;
+    let failures = IntCounterVec::new(
+        Opts::new(
+            "mta_dkim_signing_failures_total",
+            "Total outbound DKIM signing failures by reason (never includes secret values)",
+        ),
+        &["reason"],
+    )?;
+    let duration = HistogramVec::new(
+        HistogramOpts::new(
+            "mta_dkim_signing_duration_seconds",
+            "Duration of outbound DKIM key decryption and signing in seconds",
+        )
+        .buckets(vec![0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5]),
+        &["algorithm"],
+    )?;
+    let reloads = IntCounterVec::new(
+        Opts::new(
+            "mta_dkim_key_reload_total",
+            "Total DKIM key ring reload attempts from PostgreSQL",
+        ),
+        &["outcome"],
+    )?;
+    registry.register(Box::new(attempts.clone()))?;
+    registry.register(Box::new(successes.clone()))?;
+    registry.register(Box::new(failures.clone()))?;
+    registry.register(Box::new(duration.clone()))?;
+    registry.register(Box::new(reloads.clone()))?;
+    Ok((attempts, successes, failures, duration, reloads))
 }
 
 #[cfg(test)]

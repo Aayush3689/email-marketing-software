@@ -351,31 +351,18 @@ where
             Ok(p) => Ok((p, storage_start.elapsed())),
             Err(err) => {
                 let msg_text = err.to_string();
-                let is_not_found = msg_text.contains("OBJECT_NOT_FOUND")
-                    || msg_text.contains("missing message key")
-                    || msg_text.contains("NoSuchKey");
+                let (state, smtp_code, enhanced_code, detail) =
+                    classify_pre_send_error(&msg_text, job.attempt_no, self.config.retry_policy.max_attempts);
                 let timing = self
                     .record_pre_send_outcome(
                         job,
                         queue_wait,
                         storage_start.elapsed(),
                         Duration::ZERO,
-                        if is_not_found {
-                            RecipientDeliveryState::Bounced
-                        } else {
-                            RecipientDeliveryState::Deferred
-                        },
-                        Some(if is_not_found { 554 } else { 451 }),
-                        Some(if is_not_found {
-                            "5.3.0".to_string()
-                        } else {
-                            "4.3.0".to_string()
-                        }),
-                        if is_not_found {
-                            "Payload missing from storage".to_string()
-                        } else {
-                            format!("Temporary storage read failure: {msg_text}")
-                        },
+                        state,
+                        Some(smtp_code),
+                        Some(enhanced_code.to_string()),
+                        detail,
                     )
                     .await;
                 Err(Box::new(timing))
@@ -855,6 +842,78 @@ async fn run_pool_loop<R, S, P>(
     debug!(pool = pool.as_str(), "Drained outbound worker pool");
 }
 
+const MAX_DKIM_RECOVERY_ATTEMPTS: u16 = 3;
+
+fn classify_pre_send_error(
+    msg_text: &str,
+    attempt_no: u16,
+    max_attempts: u16,
+) -> (RecipientDeliveryState, u16, &'static str, String) {
+    let is_missing_object = msg_text.contains("OBJECT_NOT_FOUND")
+        || msg_text.contains("missing message key")
+        || msg_text.contains("NoSuchKey");
+    if is_missing_object {
+        return (
+            RecipientDeliveryState::Bounced,
+            554,
+            "5.3.0",
+            "Payload missing from storage".to_string(),
+        );
+    }
+
+    let is_permanent_policy = msg_text.contains("DKIM_DOMAIN_SUSPENDED")
+        || msg_text.contains("DKIM_SIGNING_FAILED (revoked_key)")
+        || msg_text.contains("DKIM_SIGNING_FAILED (invalid_key)")
+        || msg_text.contains("DKIM_SIGNING_FAILED (keypair_mismatch)")
+        || msg_text.contains("DKIM_SIGNING_FAILED (domain_mismatch)")
+        || msg_text.contains("DKIM_SIGNING_FAILED (missing_from_domain)")
+        || msg_text.contains("DKIM_SIGNING_FAILED (unauthorized_sender_identity)")
+        || msg_text.contains("SENDER_IDENTITY_")
+        || msg_text.contains("SENDER_DOMAIN_")
+        || msg_text.contains("SENDER_FROM_")
+        || msg_text.contains("SENDER_ORG_")
+        || msg_text.contains("CAMPAIGN_NOT_FOUND");
+    if is_permanent_policy {
+        return (RecipientDeliveryState::Bounced, 554, "5.7.15", msg_text.to_string());
+    }
+
+    let is_recoverable_dkim = msg_text.contains("DKIM_REQUIRED_KEY_MISSING")
+        || msg_text.contains("DKIM_SIGNING_FAILED");
+    if is_recoverable_dkim {
+        let cap = max_attempts.clamp(1, MAX_DKIM_RECOVERY_ATTEMPTS);
+        if attempt_no >= cap {
+            return (
+                RecipientDeliveryState::Bounced,
+                554,
+                "5.7.15",
+                format!("{msg_text} (aborted unsigned delivery after {attempt_no} attempts)"),
+            );
+        }
+        return (
+            RecipientDeliveryState::Deferred,
+            451,
+            "4.7.15",
+            msg_text.to_string(),
+        );
+    }
+
+    if attempt_no >= max_attempts.max(1) {
+        (
+            RecipientDeliveryState::Bounced,
+            554,
+            "5.3.0",
+            format!("Storage read failed after {attempt_no} attempts: {msg_text}"),
+        )
+    } else {
+        (
+            RecipientDeliveryState::Deferred,
+            451,
+            "4.3.0",
+            format!("Temporary storage read failure: {msg_text}"),
+        )
+    }
+}
+
 fn is_non_routable_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -1157,5 +1216,123 @@ mod tests {
 
         assert_eq!(timing.outcome_state, RecipientDeliveryState::Deferred);
         assert!(timing.persist_succeeded);
+    }
+
+    struct DkimErrorStorage {
+        err_msg: &'static str,
+    }
+
+    impl MessageStore for DkimErrorStorage {
+        fn put_message(
+            &self,
+            _org_id: &str,
+            _raw_mime: &[u8],
+        ) -> impl Future<Output = Result<message_storage::StoredObject>> + Send {
+            std::future::ready(Err(anyhow::anyhow!("unused")))
+        }
+
+        fn get_message(
+            &self,
+            _storage_key: &str,
+        ) -> impl Future<Output = Result<bytes::Bytes>> + Send {
+            std::future::ready(Err(anyhow::anyhow!("{}", self.err_msg)))
+        }
+
+        fn delete_message(&self, _storage_key: &str) -> impl Future<Output = Result<()>> + Send {
+            std::future::ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn dkim_failures_never_transmit_unsigned_and_respect_bounded_retries() {
+        let resolver = Arc::new(StaticMxResolver::default());
+        resolver.set_route(
+            "ok.test",
+            Ok(MxResolution::Targets(vec![MxTarget {
+                exchange: "mx.ok.test".to_string(),
+                preference: 10,
+                addrs: vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+                port: 25,
+            }])),
+        );
+
+        // Permanent keypair mismatch bounces immediately on attempt 1 with 554 5.7.15
+        let state_perm = Arc::new(InMemoryDeliveryStateStore::default());
+        let eng_perm = DeliveryEngine::new(
+            DeliveryEngineConfig::default(),
+            Arc::clone(&resolver),
+            Arc::new(DkimErrorStorage {
+                err_msg: "DKIM_SIGNING_FAILED (keypair_mismatch): mismatch",
+            }),
+            Arc::new(OutboundSmtpPool::new(OutboundClientConfig::default())),
+            Arc::clone(&state_perm),
+            Arc::new(MetricsRegistry::new().unwrap()),
+        );
+        let t_perm = eng_perm
+            .process_job(DeliveryJob {
+                message_id: "m-dkim-1".to_string(),
+                recipient_id: "r-dkim-1".to_string(),
+                organization_id: "org-1".to_string(),
+                pool: DeliveryPoolKind::Transactional,
+                envelope_from: "fast@fastconnect.in".to_string(),
+                recipient_email: "user@ok.test".to_string(),
+                body_storage_key: "k-1".to_string(),
+                bind_ip: None,
+                attempt_no: 1,
+                enqueued_at: Instant::now(),
+            })
+            .await;
+        assert_eq!(t_perm.outcome_state, RecipientDeliveryState::Bounced);
+        let rec_perm = state_perm.records.lock().unwrap()[0].clone();
+        assert_eq!(rec_perm.smtp_code, Some(554));
+        assert_eq!(rec_perm.enhanced_code.as_deref(), Some("5.7.15"));
+        assert!(rec_perm.message.contains("keypair_mismatch"));
+
+        // Recoverable missing key defers on attempt 1, then bounces terminally on attempt 3 (no infinite loop)
+        let state_rec = Arc::new(InMemoryDeliveryStateStore::default());
+        let eng_rec = DeliveryEngine::new(
+            DeliveryEngineConfig::default(),
+            resolver,
+            Arc::new(DkimErrorStorage {
+                err_msg: "DKIM_REQUIRED_KEY_MISSING: no active DKIM key for domain fastconnect.in",
+            }),
+            Arc::new(OutboundSmtpPool::new(OutboundClientConfig::default())),
+            Arc::clone(&state_rec),
+            Arc::new(MetricsRegistry::new().unwrap()),
+        );
+        let t_rec_1 = eng_rec
+            .process_job(DeliveryJob {
+                message_id: "m-dkim-2".to_string(),
+                recipient_id: "r-dkim-2".to_string(),
+                organization_id: "org-1".to_string(),
+                pool: DeliveryPoolKind::Transactional,
+                envelope_from: "fast@fastconnect.in".to_string(),
+                recipient_email: "user@ok.test".to_string(),
+                body_storage_key: "k-2".to_string(),
+                bind_ip: None,
+                attempt_no: 1,
+                enqueued_at: Instant::now(),
+            })
+            .await;
+        assert_eq!(t_rec_1.outcome_state, RecipientDeliveryState::Deferred);
+
+        let t_rec_3 = eng_rec
+            .process_job(DeliveryJob {
+                message_id: "m-dkim-2".to_string(),
+                recipient_id: "r-dkim-2".to_string(),
+                organization_id: "org-1".to_string(),
+                pool: DeliveryPoolKind::Transactional,
+                envelope_from: "fast@fastconnect.in".to_string(),
+                recipient_email: "user@ok.test".to_string(),
+                body_storage_key: "k-2".to_string(),
+                bind_ip: None,
+                attempt_no: 3,
+                enqueued_at: Instant::now(),
+            })
+            .await;
+        assert_eq!(t_rec_3.outcome_state, RecipientDeliveryState::Bounced);
+        let rec_3 = &state_rec.records.lock().unwrap()[1];
+        assert_eq!(rec_3.smtp_code, Some(554));
+        assert!(rec_3.message.contains("DKIM_REQUIRED_KEY_MISSING"));
     }
 }

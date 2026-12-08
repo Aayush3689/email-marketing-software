@@ -38,6 +38,7 @@ import type { DnsLookupAdapter } from './services/dns-verifier.js';
 import {
   buildBasicRfc5322Mime,
   createEmailsRouter,
+  formatRfc5322AddressHeader,
   type EmailSubmissionStore,
   type SpoolWriter,
 } from './routes/emails.js';
@@ -441,7 +442,7 @@ export function createApp(deps: AppDependencies): Express {
         : `bounces+${recipientId}@${domain.domainName}`;
 
       const mime = buildBasicRfc5322Mime({
-        from: campaign.fromName ? `${campaign.fromName} <${fromAddr}>` : fromAddr,
+        from: formatRfc5322AddressHeader(fromAddr, campaign.fromName),
         to: [contact.email],
         subject,
         html,
@@ -499,7 +500,7 @@ export function createApp(deps: AppDependencies): Express {
                 const headers: Record<string, string> = {};
                 if (input.replyTo) headers['Reply-To'] = input.replyTo;
                 const mime = buildBasicRfc5322Mime({
-                  from: input.fromName ? `${input.fromName} <${input.fromEmail}>` : input.fromEmail,
+                  from: formatRfc5322AddressHeader(input.fromEmail, input.fromName),
                   to: [input.toEmail],
                   subject: input.subject,
                   html: input.htmlBody,

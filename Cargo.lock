@@ -820,9 +820,15 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
+ "base64 0.22.1",
  "hex",
  "mail-auth",
+ "pkcs1",
+ "pkcs8",
  "rand 0.8.8",
+ "rsa",
+ "sha2",
+ "spki",
  "tokio",
  "zeroize",
 ]
@@ -1728,6 +1734,7 @@ dependencies = [
  "dns-resolver",
  "futures-lite 2.6.1",
  "lapin",
+ "mail-auth",
  "mail-parser",
  "mailbox-client",
  "message-storage",

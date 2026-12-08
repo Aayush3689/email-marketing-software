@@ -357,10 +357,13 @@ describe('Kit-Inspired Email Marketing Platform API', () => {
     assert.equal(dispatched.routingKey, 'mail.outbound.bulk');
     assert.equal(dispatched.campaignId, campaign.id);
     assert.ok(dispatched.envelopeFrom?.startsWith('bounces+'));
+    const unfoldedMime = dispatched.mimeText.replace(/=\r\n/g, '');
     assert.ok(dispatched.mimeText.includes('List-Unsubscribe:'));
     assert.ok(dispatched.mimeText.includes('List-Unsubscribe-Post: List-Unsubscribe=One-Click'));
-    assert.ok(dispatched.mimeText.includes('/v1/t/o/'));
-    assert.ok(dispatched.mimeText.includes('/v1/t/c/'));
+    assert.ok(unfoldedMime.includes('/v1/t/o/'));
+    assert.ok(unfoldedMime.includes('/v1/t/c/'));
+    // Ensure display-name From does not corrupt Message-ID with trailing '>'
+    assert.ok(!/^Message-ID: .*>>$/m.test(dispatched.mimeText));
 
     // Re-starting completed broadcast is blocked
     const restart = await fetch(`${baseUrl}/v1/campaigns/${campaign.id}/start`, { method: 'POST', headers: h });

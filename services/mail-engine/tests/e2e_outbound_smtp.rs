@@ -45,7 +45,8 @@ async fn spawn_smtp_receiver() -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::Jo
                     w.write_all(b"250 2.0.0 OK queued\r\n").await.unwrap();
                     in_data = false;
                 } else {
-                    body.push_str(&line);
+                    let unstuffed = line.strip_prefix('.').unwrap_or(&line);
+                    body.push_str(unstuffed);
                 }
             } else if line.to_ascii_uppercase().starts_with("EHLO")
                 || line.to_ascii_uppercase().starts_with("HELO")
@@ -136,12 +137,118 @@ async fn delivers_dkim_signed_email_from_local_spool_to_real_smtp_listener() {
         .await;
 
     assert_eq!(timing.outcome_state, RecipientDeliveryState::AcceptedRemote);
-    {
+    let captured_raw = {
         let captured = received_bodies.lock().unwrap();
         assert_eq!(captured.len(), 1);
         assert!(captured[0].contains("DKIM-Signature:"));
         assert!(captured[0].contains("Hello via E2E SMTP!"));
-    }
+        captured[0].clone()
+    };
+    let resolver = mail_auth::Resolver::new_system_conf().unwrap();
+    resolver.txt_add(
+        "mp1._domainkey.acme.example.".to_string(),
+        <mail_auth::common::verify::DomainKey as mail_auth::common::parse::TxtRecordParser>::parse(
+            dkim_key.public_key_dns_txt.as_bytes(),
+        )
+        .unwrap(),
+        Instant::now() + std::time::Duration::from_secs(3600),
+    );
+    let auth_msg = mail_auth::AuthenticatedMessage::parse(captured_raw.as_bytes()).unwrap();
+    let results = resolver.verify_dkim(&auth_msg).await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].result(), &mail_auth::DkimResult::Pass);
+    mx_server.abort();
+    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+}
+
+#[tokio::test]
+async fn signs_and_verifies_multipart_display_name_and_dot_line_across_wire() {
+    let tmp_dir = std::env::temp_dir().join(format!("mailforge-e2e-wire-{}", Uuid::now_v7()));
+    let spool = Arc::new(LocalSpoolStore::new(&tmp_dir).await.unwrap());
+
+    let kek = KeyEncryptionKey::from_hex(
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    )
+    .unwrap();
+    let dkim_key =
+        generate_domain_dkim_key("fastconnect.in", "mp1", DkimAlgorithm::Rsa2048, &kek).unwrap();
+
+    // Representative multipart campaign email with display-name From, Reply-To, List-Unsubscribe,
+    // Quoted-Printable body, and a leading-dot line to test RFC 5321 transparency end-to-end.
+    let raw_mime = concat!(
+        "From: Fast <fast@fastconnect.in>\r\n",
+        "To: aayushkandhwe3689@gmail.com\r\n",
+        "Reply-To: support@fastconnect.in\r\n",
+        "Subject: This week at a glance\r\n",
+        "Date: Tue, 08 Dec 2026 11:11:00 GMT\r\n",
+        "Message-ID: <019b0000-0000-7000-8000-000000000001@fastconnect.in>\r\n",
+        "MIME-Version: 1.0\r\n",
+        "List-Unsubscribe: <https://api.fastconnect.in/v1/t/u/tok>\r\n",
+        "List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n",
+        "Content-Transfer-Encoding: quoted-printable\r\n",
+        "\r\n",
+        "Hello from FastConnect!\r\n",
+        ".Leading dot line preserved cleanly\r\n",
+    );
+    let signed_mime = dkim::sign_rfc5322_message(raw_mime.as_bytes(), &dkim_key, &kek).unwrap();
+    let signed_obj = spool.put_message("org-fc", &signed_mime).await.unwrap();
+
+    let (mx_port, received_bodies, mx_server) = spawn_smtp_receiver().await;
+    let resolver = Arc::new(StaticMxResolver::default());
+    resolver.set_route(
+        "gmail.com",
+        Ok(MxResolution::Targets(vec![MxTarget {
+            exchange: "gmail-smtp-in.l.google.com".to_string(),
+            preference: 5,
+            addrs: vec!["127.0.0.1".parse().unwrap()],
+            port: mx_port,
+        }])),
+    );
+
+    let engine = Arc::new(DeliveryEngine::new(
+        DeliveryEngineConfig {
+            block_private_mx_ips: false,
+            ..DeliveryEngineConfig::default()
+        },
+        resolver,
+        spool,
+        Arc::new(OutboundSmtpPool::new(OutboundClientConfig::default())),
+        Arc::new(InMemoryDeliveryStateStore::default()),
+        Arc::new(MetricsRegistry::new().unwrap()),
+    ));
+
+    let timing = engine
+        .process_job(DeliveryJob {
+            message_id: Uuid::now_v7().to_string(),
+            recipient_id: Uuid::now_v7().to_string(),
+            organization_id: "org-fc".to_string(),
+            pool: DeliveryPoolKind::Bulk,
+            envelope_from: "bounces+1@fastconnect.in".to_string(),
+            recipient_email: "aayushkandhwe3689@gmail.com".to_string(),
+            body_storage_key: signed_obj.storage_key,
+            bind_ip: None,
+            attempt_no: 1,
+            enqueued_at: Instant::now(),
+        })
+        .await;
+
+    assert_eq!(timing.outcome_state, RecipientDeliveryState::AcceptedRemote);
+    let wire_received = received_bodies.lock().unwrap()[0].clone();
+    let verify_resolver = mail_auth::Resolver::new_system_conf().unwrap();
+    verify_resolver.txt_add(
+        "mp1._domainkey.fastconnect.in.".to_string(),
+        <mail_auth::common::verify::DomainKey as mail_auth::common::parse::TxtRecordParser>::parse(
+            dkim_key.public_key_dns_txt.as_bytes(),
+        )
+        .unwrap(),
+        Instant::now() + std::time::Duration::from_secs(3600),
+    );
+    let auth_msg = mail_auth::AuthenticatedMessage::parse(wire_received.as_bytes()).unwrap();
+    let results = verify_resolver.verify_dkim(&auth_msg).await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].result(), &mail_auth::DkimResult::Pass);
+
     mx_server.abort();
     let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
 }

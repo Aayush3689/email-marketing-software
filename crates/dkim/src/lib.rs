@@ -1,17 +1,25 @@
 //! Domain-specific DKIM key generation (RSA-2048 & Ed25519), versioned AES-256-GCM
 //! envelope encryption, selector rotation, and RFC 6376 signing via `mail-auth`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::RwLock;
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{bail, Context, Result};
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use mail_auth::common::crypto::{Ed25519Key, RsaKey, Sha256};
 use mail_auth::common::headers::HeaderWriter;
 use mail_auth::dkim::generate::DkimKeyPair;
 use mail_auth::dkim::{Canonicalization, DkimSigner};
+use pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey, EncodeRsaPublicKey};
+use pkcs8::DecodePrivateKey;
 use rand::RngCore;
+use rsa::{RsaPrivateKey, RsaPublicKey};
+use sha2::{Digest, Sha256 as Sha256Hasher};
+use spki::DecodePublicKey;
 use zeroize::{Zeroize, Zeroizing};
 
 /// Supported DKIM signing algorithms.
@@ -301,6 +309,7 @@ impl KeyEncryptionKeyRing {
 /// Persisted domain DKIM key record (never exposes plaintext private key).
 #[derive(Debug, Clone)]
 pub struct StoredDkimKey {
+    pub key_id: Option<String>,
     pub domain: String,
     pub selector: String,
     pub algorithm: DkimAlgorithm,
@@ -380,6 +389,7 @@ pub fn generate_domain_dkim_key_versioned(
         kek_ring.encrypt_with_active(&private_der)?;
 
     Ok(StoredDkimKey {
+        key_id: None,
         dns_record_name: format!("{normalized_selector}._domainkey.{normalized_domain}"),
         domain: normalized_domain,
         selector: normalized_selector,
@@ -531,6 +541,7 @@ pub enum DkimSigningFailureReason {
     RevokedKey,
     DecryptionFailed,
     InvalidKey,
+    KeypairMismatch,
     SigningError,
 }
 
@@ -541,6 +552,7 @@ impl DkimSigningFailureReason {
             Self::RevokedKey => "revoked_key",
             Self::DecryptionFailed => "decryption_failed",
             Self::InvalidKey => "invalid_key",
+            Self::KeypairMismatch => "keypair_mismatch",
             Self::SigningError => "signing_error",
         }
     }
@@ -566,10 +578,233 @@ impl std::fmt::Display for DkimSignError {
 
 impl std::error::Error for DkimSignError {}
 
+/// Extracts `(algorithm, canonical_public_b64, sha256_fingerprint_hex)` from a DKIM DNS TXT string.
+///
+/// Supports both PKCS#1 and SPKI encodings for RSA-2048 (`k=rsa`), and 32-byte raw or
+/// 44-byte SPKI encodings for Ed25519 (`k=ed25519`).
+///
+/// # Errors
+/// Returns an error if the TXT syntax, algorithm tag, or public key ASN.1/byte encoding is invalid.
+pub fn extract_normalized_public_key_and_fingerprint(
+    txt: &str,
+) -> Result<(DkimAlgorithm, String, String)> {
+    let compact: String = txt.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut version: Option<&str> = None;
+    let mut key_type = "rsa".to_string();
+    let mut p_val: Option<&str> = None;
+
+    for part in compact.split(';').filter(|s| !s.is_empty()) {
+        if let Some((tag, val)) = part.split_once('=') {
+            match tag.to_ascii_lowercase().as_str() {
+                "v" => version = Some(val),
+                "k" => key_type = val.to_ascii_lowercase(),
+                "p" => p_val = Some(val),
+                _ => {}
+            }
+        }
+    }
+
+    if version.is_some_and(|v| !v.eq_ignore_ascii_case("DKIM1")) {
+        bail!("Invalid DKIM TXT version tag (expected v=DKIM1)");
+    }
+    let p_b64 = p_val.filter(|s| !s.is_empty()).context("Missing p= public key tag")?;
+    let raw_bytes = BASE64_STANDARD
+        .decode(p_b64)
+        .context("Invalid Base64 in DKIM p= tag")?;
+
+    match key_type.as_str() {
+        "rsa" => {
+            let pub_key = RsaPublicKey::from_pkcs1_der(&raw_bytes)
+                .or_else(|_| RsaPublicKey::from_public_key_der(&raw_bytes))
+                .map_err(|e| anyhow::anyhow!("Invalid RSA public key in DKIM TXT: {e}"))?;
+            let pkcs1_der = pub_key
+                .to_pkcs1_der()
+                .map_err(|e| anyhow::anyhow!("Failed encoding canonical RSA PKCS#1 public key: {e}"))?;
+            let canonical_b64 = BASE64_STANDARD.encode(pkcs1_der.as_bytes());
+            let fp = hex::encode(Sha256Hasher::digest(canonical_b64.as_bytes()));
+            Ok((DkimAlgorithm::Rsa2048, canonical_b64, fp))
+        }
+        "ed25519" => {
+            let raw32: &[u8] = if raw_bytes.len() == 32 {
+                &raw_bytes
+            } else if raw_bytes.len() == 44 {
+                &raw_bytes[12..]
+            } else {
+                bail!("Invalid Ed25519 public key length ({} bytes)", raw_bytes.len());
+            };
+            let canonical_b64 = BASE64_STANDARD.encode(raw32);
+            let fp = hex::encode(Sha256Hasher::digest(canonical_b64.as_bytes()));
+            Ok((DkimAlgorithm::Ed25519, canonical_b64, fp))
+        }
+        other => bail!("Unsupported DKIM key type k={other}"),
+    }
+}
+
+/// Derives the canonical public key SHA-256 fingerprint from decrypted private key DER bytes
+/// and verifies it matches `key.public_key_dns_txt` if present.
+///
+/// # Errors
+/// Returns [`DkimSignError`] with [`DkimSigningFailureReason::InvalidKey`] if the private DER cannot
+/// be parsed, or [`DkimSigningFailureReason::KeypairMismatch`] if it disagrees with `public_key_dns_txt`.
+pub fn verify_keypair_matches_public_txt(
+    key: &StoredDkimKey,
+    private_der: &[u8],
+) -> std::result::Result<String, DkimSignError> {
+    let derived_b64 = match key.algorithm {
+        DkimAlgorithm::Rsa2048 => {
+            let priv_key = RsaPrivateKey::from_pkcs1_der(private_der)
+                .or_else(|_| RsaPrivateKey::from_pkcs8_der(private_der))
+                .map_err(|e| DkimSignError {
+                    reason: DkimSigningFailureReason::InvalidKey,
+                    message: format!("invalid RSA private key DER: {e}"),
+                })?;
+            let pub_pkcs1 = RsaPublicKey::from(&priv_key)
+                .to_pkcs1_der()
+                .map_err(|e| DkimSignError {
+                    reason: DkimSigningFailureReason::InvalidKey,
+                    message: format!("failed deriving RSA public key: {e}"),
+                })?;
+            BASE64_STANDARD.encode(pub_pkcs1.as_bytes())
+        }
+        DkimAlgorithm::Ed25519 => {
+            let ed = Ed25519Key::from_pkcs8_der(private_der).map_err(|e| DkimSignError {
+                reason: DkimSigningFailureReason::InvalidKey,
+                message: format!("invalid Ed25519 PKCS#8 private key DER: {e}"),
+            })?;
+            BASE64_STANDARD.encode(ed.public_key())
+        }
+    };
+    let derived_fp = hex::encode(Sha256Hasher::digest(derived_b64.as_bytes()));
+
+    if !key.public_key_dns_txt.trim().is_empty() {
+        let (dns_algo, dns_b64, dns_fp) =
+            extract_normalized_public_key_and_fingerprint(&key.public_key_dns_txt).map_err(
+                |e| DkimSignError {
+                    reason: DkimSigningFailureReason::KeypairMismatch,
+                    message: format!(
+                        "invalid stored DKIM DNS TXT for selector '{}' on '{}': {e}",
+                        key.selector, key.domain
+                    ),
+                },
+            )?;
+        if dns_algo != key.algorithm || dns_b64 != derived_b64 {
+            return Err(DkimSignError {
+                reason: DkimSigningFailureReason::KeypairMismatch,
+                message: format!(
+                    "decrypted DKIM private key fingerprint ({}) does not match stored public key ({}) for selector '{}' on '{}'",
+                    &derived_fp[..12],
+                    &dns_fp[..12],
+                    key.selector,
+                    key.domain
+                ),
+            });
+        }
+    }
+
+    Ok(derived_fp)
+}
+
+/// Ensures strict RFC 5321/5322 `<CRLF>` line endings and trailing `<CRLF>` before signing so
+/// SMTP wire transmission never normalizes bare LF or appends `<CRLF>` after `bh=` is computed.
+#[must_use]
+pub fn normalize_rfc5322_crlf(raw_mime: &[u8]) -> Cow<'_, [u8]> {
+    if raw_mime.is_empty() {
+        return Cow::Borrowed(raw_mime);
+    }
+
+    let mut needs_fix = !raw_mime.ends_with(b"\r\n");
+    if !needs_fix {
+        for (i, &b) in raw_mime.iter().enumerate() {
+            if b == b'\n' && (i == 0 || raw_mime[i - 1] != b'\r') {
+                needs_fix = true;
+                break;
+            }
+            if b == b'\r' && raw_mime.get(i + 1) != Some(&b'\n') {
+                needs_fix = true;
+                break;
+            }
+        }
+    }
+
+    if !needs_fix {
+        return Cow::Borrowed(raw_mime);
+    }
+
+    let mut out = Vec::with_capacity(raw_mime.len() + 16);
+    let mut i = 0;
+    while i < raw_mime.len() {
+        match raw_mime[i] {
+            b'\r' => {
+                if raw_mime.get(i + 1) == Some(&b'\n') {
+                    out.extend_from_slice(b"\r\n");
+                    i += 2;
+                } else {
+                    out.extend_from_slice(b"\r\n");
+                    i += 1;
+                }
+            }
+            b'\n' => {
+                out.extend_from_slice(b"\r\n");
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    if !out.ends_with(b"\r\n") {
+        out.extend_from_slice(b"\r\n");
+    }
+    Cow::Owned(out)
+}
+
+fn collect_headers_to_sign(raw_mime: &[u8]) -> Vec<&'static str> {
+    let mut headers = vec![
+        "From",
+        "To",
+        "Subject",
+        "Date",
+        "Message-ID",
+        "MIME-Version",
+        "Content-Type",
+    ];
+    let optional = [
+        "Cc",
+        "Reply-To",
+        "Content-Transfer-Encoding",
+        "List-Unsubscribe",
+        "List-Unsubscribe-Post",
+    ];
+
+    let head_end = raw_mime
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .or_else(|| raw_mime.windows(2).position(|w| w == b"\n\n"))
+        .unwrap_or(raw_mime.len());
+    let head = String::from_utf8_lossy(&raw_mime[..head_end]);
+
+    for line in head.lines() {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        if let Some((name, _)) = line.split_once(':') {
+            let trimmed = name.trim();
+            for &opt_name in &optional {
+                if trimmed.eq_ignore_ascii_case(opt_name) && !headers.contains(&opt_name) {
+                    headers.push(opt_name);
+                }
+            }
+        }
+    }
+    headers
+}
+
 /// Signs an RFC 5322 email payload using a domain's active key and versioned KEK ring.
 ///
 /// # Errors
-/// Returns `DkimSignError` if key is revoked, decryption fails, key bytes are invalid, or RFC 6376 signing fails.
+/// Returns `DkimSignError` if key is revoked, decryption fails, key bytes are invalid,
+/// keypair integrity fails, or RFC 6376 signing fails.
 pub fn sign_rfc5322_message_with_ring(
     raw_mime: &[u8],
     key: &StoredDkimKey,
@@ -592,15 +827,8 @@ pub fn sign_rfc5322_message_with_ring(
             message: e.to_string(),
         })?;
 
-    let headers_to_sign = [
-        "From",
-        "To",
-        "Subject",
-        "Date",
-        "Message-ID",
-        "MIME-Version",
-        "Content-Type",
-    ];
+    let normalized_mime = normalize_rfc5322_crlf(raw_mime);
+    let headers_to_sign = collect_headers_to_sign(normalized_mime.as_ref());
 
     let sig_header = match key.algorithm {
         DkimAlgorithm::Rsa2048 => {
@@ -608,13 +836,14 @@ pub fn sign_rfc5322_message_with_ring(
                 reason: DkimSigningFailureReason::InvalidKey,
                 message: format!("invalid RSA DKIM key: {e}"),
             })?;
+            let _ = verify_keypair_matches_public_txt(key, &private_der)?;
             let sig = DkimSigner::from_key(rsa)
                 .domain(&key.domain)
                 .selector(&key.selector)
                 .headers(headers_to_sign)
                 .header_canonicalization(Canonicalization::Relaxed)
                 .body_canonicalization(Canonicalization::Relaxed)
-                .sign(raw_mime)
+                .sign(normalized_mime.as_ref())
                 .map_err(|e| DkimSignError {
                     reason: DkimSigningFailureReason::SigningError,
                     message: format!("DKIM RSA signing failed: {e}"),
@@ -626,13 +855,14 @@ pub fn sign_rfc5322_message_with_ring(
                 reason: DkimSigningFailureReason::InvalidKey,
                 message: format!("invalid Ed25519 DKIM key: {e}"),
             })?;
+            let _ = verify_keypair_matches_public_txt(key, &private_der)?;
             let sig = DkimSigner::from_key(ed)
                 .domain(&key.domain)
                 .selector(&key.selector)
                 .headers(headers_to_sign)
                 .header_canonicalization(Canonicalization::Relaxed)
                 .body_canonicalization(Canonicalization::Relaxed)
-                .sign(raw_mime)
+                .sign(normalized_mime.as_ref())
                 .map_err(|e| DkimSignError {
                     reason: DkimSigningFailureReason::SigningError,
                     message: format!("DKIM Ed25519 signing failed: {e}"),
@@ -641,9 +871,9 @@ pub fn sign_rfc5322_message_with_ring(
         }
     };
 
-    let mut signed = Vec::with_capacity(sig_header.len() + raw_mime.len());
+    let mut signed = Vec::with_capacity(sig_header.len() + normalized_mime.len());
     signed.extend_from_slice(sig_header.as_bytes());
-    signed.extend_from_slice(raw_mime);
+    signed.extend_from_slice(normalized_mime.as_ref());
     Ok(signed)
 }
 
@@ -830,5 +1060,109 @@ mod tests {
                 .map(|k| k.selector.as_str()),
             Some("s2")
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_keypair_mismatch_wrong_kek_tampered_signature_body_header_and_selector() {
+        let k1 = KeyEncryptionKey::from_hex(TEST_KEK_HEX_V1).unwrap();
+        let k2 = KeyEncryptionKey::from_hex(TEST_KEK_HEX_V2).unwrap();
+        let ring_v1 = KeyEncryptionKeyRing::single(1, k1.clone()).unwrap();
+        let ring_v2 = KeyEncryptionKeyRing::single(1, k2).unwrap();
+
+        let key_a =
+            generate_domain_dkim_key_versioned("fastconnect.in", "mp1", DkimAlgorithm::Rsa2048, &ring_v1)
+                .unwrap();
+        let key_b =
+            generate_domain_dkim_key_versioned("fastconnect.in", "mp2", DkimAlgorithm::Rsa2048, &ring_v1)
+                .unwrap();
+        let other_domain_key =
+            generate_domain_dkim_key_versioned("second.example", "s1", DkimAlgorithm::Ed25519, &ring_v1)
+                .unwrap();
+
+        // 1. Fingerprint matches canonical normalized DNS TXT
+        let (_, _, fp_a) = extract_normalized_public_key_and_fingerprint(&key_a.public_key_dns_txt).unwrap();
+        let plain_a = ring_v1
+            .decrypt_version(key_a.key_encryption_version, &key_a.encrypted_private_key)
+            .unwrap();
+        let derived_fp_a = verify_keypair_matches_public_txt(&key_a, &plain_a).unwrap();
+        assert_eq!(fp_a, derived_fp_a);
+
+        // 2. Private/public key mismatch is caught fail-closed
+        let mut mismatched = key_a.clone();
+        mismatched.public_key_dns_txt = key_b.public_key_dns_txt.clone();
+        let msg = b"From: Fast <fast@fastconnect.in>\r\nTo: a@gmail.com\r\nSubject: Test\r\nDate: Tue, 8 Dec 2026 12:00:00 +0000\r\nMessage-ID: <019b0000@fastconnect.in>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello Gmail\r\n";
+        let mismatch_err = sign_rfc5322_message_with_ring(msg, &mismatched, &ring_v1).unwrap_err();
+        assert_eq!(mismatch_err.reason, DkimSigningFailureReason::KeypairMismatch);
+
+        // 3. Wrong KEK fails decryption cleanly
+        let kek_err = sign_rfc5322_message_with_ring(msg, &key_a, &ring_v2).unwrap_err();
+        assert_eq!(kek_err.reason, DkimSigningFailureReason::DecryptionFailed);
+
+        // 4. Sign with valid key_a and verify via DNS TXT lookup
+        let signed = sign_rfc5322_message_with_ring(msg, &key_a, &ring_v1).unwrap();
+        let resolver = Resolver::new_system_conf().unwrap();
+        resolver.txt_add(
+            "mp1._domainkey.fastconnect.in.".to_string(),
+            DomainKey::parse(key_a.public_key_dns_txt.as_bytes()).unwrap(),
+            Instant::now() + Duration::from_secs(3600),
+        );
+        resolver.txt_add(
+            "wrongsel._domainkey.fastconnect.in.".to_string(),
+            DomainKey::parse(key_b.public_key_dns_txt.as_bytes()).unwrap(),
+            Instant::now() + Duration::from_secs(3600),
+        );
+
+        let auth_ok = AuthenticatedMessage::parse(&signed).unwrap();
+        assert_eq!(resolver.verify_dkim(&auth_ok).await[0].result(), &DkimResult::Pass);
+
+        // 5. Body modification after signing fails verification
+        let signed_str = String::from_utf8(signed.clone()).unwrap();
+        let body_tampered = signed_str.replacen("Hello Gmail", "Hello Tampered", 1);
+        let auth_body_tampered = AuthenticatedMessage::parse(body_tampered.as_bytes()).unwrap();
+        assert_ne!(
+            resolver.verify_dkim(&auth_body_tampered).await[0].result(),
+            &DkimResult::Pass
+        );
+
+        // 6. Header modification after signing (simulating Gmail SMTPIN_ADDED_BROKEN rewrite of Message-ID) fails DKIM
+        let hdr_tampered = signed_str.replacen(
+            "<019b0000@fastconnect.in>",
+            "<brokenSMTPIN_ADDED_BROKEN@mx.google.com>",
+            1,
+        );
+        let auth_hdr_tampered = AuthenticatedMessage::parse(hdr_tampered.as_bytes()).unwrap();
+        assert_ne!(
+            resolver.verify_dkim(&auth_hdr_tampered).await[0].result(),
+            &DkimResult::Pass
+        );
+
+        // 7. Incorrect selector or domain in DKIM-Signature fails verification
+        let sel_tampered = signed_str.replacen("s=mp1;", "s=wrongsel;", 1);
+        let auth_sel = AuthenticatedMessage::parse(sel_tampered.as_bytes()).unwrap();
+        assert_ne!(resolver.verify_dkim(&auth_sel).await[0].result(), &DkimResult::Pass);
+
+        let dom_tampered = signed_str.replacen("d=fastconnect.in;", "d=otherdomain.test;", 1);
+        let auth_dom = AuthenticatedMessage::parse(dom_tampered.as_bytes()).unwrap();
+        assert_ne!(resolver.verify_dkim(&auth_dom).await[0].result(), &DkimResult::Pass);
+
+        // 8. Tampered signature b= fails verification
+        let sig_tampered = signed_str.replacen("b=", "b=AAAA", 1);
+        let auth_sig = AuthenticatedMessage::parse(sig_tampered.as_bytes()).unwrap();
+        assert_ne!(resolver.verify_dkim(&auth_sig).await[0].result(), &DkimResult::Pass);
+
+        // 9. Bare LF normalization before signing produces CRLF output that verifies cleanly
+        let bare_lf_msg = b"From: fast@fastconnect.in\nTo: a@gmail.com\nSubject: LF Test\n\nLine 1\nLine 2";
+        let signed_lf = sign_rfc5322_message_with_ring(bare_lf_msg, &key_a, &ring_v1).unwrap();
+        assert!(signed_lf.ends_with(b"\r\n"));
+        assert!(!signed_lf.windows(2).any(|w| w[1] == b'\n' && w[0] != b'\r'));
+        let auth_lf = AuthenticatedMessage::parse(&signed_lf).unwrap();
+        assert_eq!(resolver.verify_dkim(&auth_lf).await[0].result(), &DkimResult::Pass);
+
+        // 10. Multi-domain isolation (second.example uses Ed25519 independently)
+        let ring_domains = DkimKeyRing::default();
+        ring_domains.install_active_key(key_a.clone());
+        ring_domains.install_active_key(other_domain_key.clone());
+        assert_eq!(ring_domains.active_key("fastconnect.in").unwrap().selector, "mp1");
+        assert_eq!(ring_domains.active_key("second.example").unwrap().selector, "s1");
     }
 }

@@ -886,7 +886,8 @@ async fn resolve_feedback_target(
 /// Returns an error if querying `PostgreSQL` fails.
 pub async fn reload_dkim_keys_from_db(pool: &PgPool, keyring: &DkimKeyRing) -> Result<usize> {
     let rows = sqlx::query(
-        r"SELECT d.domain_name::text AS domain_name,
+        r"SELECT k.id::text AS key_id,
+                 d.domain_name::text AS domain_name,
                  k.selector,
                  k.algorithm,
                  k.public_key_dns_txt,
@@ -901,6 +902,7 @@ pub async fn reload_dkim_keys_from_db(pool: &PgPool, keyring: &DkimKeyRing) -> R
 
     let mut loaded = Vec::with_capacity(rows.len());
     for row in rows {
+        let key_id: String = row.try_get("key_id").unwrap_or_default();
         let domain: String = row.try_get("domain_name").unwrap_or_default();
         let sel: String = row.try_get("selector").unwrap_or_default();
         let algo_str: String = row.try_get("algorithm").unwrap_or_default();
@@ -914,6 +916,7 @@ pub async fn reload_dkim_keys_from_db(pool: &PgPool, keyring: &DkimKeyRing) -> R
         };
         if !domain.is_empty() && !sel.is_empty() && !enc.is_empty() {
             loaded.push(StoredDkimKey {
+                key_id: (!key_id.is_empty()).then_some(key_id),
                 dns_record_name: format!("{sel}._domainkey.{domain}"),
                 domain: domain.to_ascii_lowercase(),
                 selector: sel,

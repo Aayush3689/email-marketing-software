@@ -16,7 +16,7 @@ use mail_parser::MessageParser;
 use message_storage::{MessageStore, StoredObject};
 use observability::MetricsRegistry;
 use sqlx::{PgPool, Row};
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
 const POLICY_CACHE_TTL: Duration = Duration::from_secs(15);
 
@@ -173,7 +173,15 @@ impl<S: MessageStore + 'static> MessageStore for DkimSigningStore<S> {
                 }
             };
 
-            sign_or_enforce_policy(&domain, raw, active, effective_policy, &kek_ring, &metrics)
+            sign_or_enforce_policy(
+                &key,
+                &domain,
+                raw,
+                active,
+                effective_policy,
+                &kek_ring,
+                &metrics,
+            )
         }
     }
 
@@ -244,6 +252,7 @@ async fn resolve_domain_policy_and_key(
 }
 
 fn sign_or_enforce_policy(
+    storage_key: &str,
     domain: &str,
     raw: Bytes,
     active: Option<StoredDkimKey>,
@@ -256,6 +265,7 @@ fn sign_or_enforce_policy(
         metrics.record_dkim_failure("missing_active_key");
         if effective_policy == DkimSigningPolicy::Required {
             error!(
+                storage_key = %storage_key,
                 domain = %domain,
                 policy = %effective_policy.as_label(),
                 "No active DKIM key configured for domain; blocking unsigned delivery"
@@ -263,6 +273,7 @@ fn sign_or_enforce_policy(
             anyhow::bail!("DKIM_REQUIRED_KEY_MISSING: no active DKIM key for domain {domain}");
         }
         warn!(
+            storage_key = %storage_key,
             domain = %domain,
             policy = %effective_policy.as_label(),
             "No active DKIM key found; delivering unsigned because dkim_policy=optional"
@@ -270,40 +281,79 @@ fn sign_or_enforce_policy(
         return Ok(raw);
     };
 
+    if !active_key.domain.eq_ignore_ascii_case(domain) {
+        metrics.record_dkim_attempt(active_key.algorithm.as_label(), effective_policy.as_label());
+        metrics.record_dkim_failure("domain_mismatch");
+        error!(
+            storage_key = %storage_key,
+            from_domain = %domain,
+            key_domain = %active_key.domain,
+            selector = %active_key.selector,
+            key_id = ?active_key.key_id,
+            "DKIM key domain mismatch; blocking signing"
+        );
+        anyhow::bail!(
+            "DKIM_SIGNING_FAILED (domain_mismatch): key domain {} does not match From domain {domain}",
+            active_key.domain
+        );
+    }
+
     metrics.record_dkim_attempt(active_key.algorithm.as_label(), effective_policy.as_label());
+    let sign_start = Instant::now();
 
     match sign_rfc5322_message_with_ring(&raw, &active_key, kek_ring) {
         Ok(signed) => {
+            let elapsed = sign_start.elapsed();
             metrics.record_dkim_success(active_key.algorithm.as_label());
-            debug!(
+            metrics.observe_dkim_signing_duration(
+                active_key.algorithm.as_label(),
+                elapsed.as_secs_f64(),
+            );
+            info!(
+                storage_key = %storage_key,
                 domain = %domain,
                 selector = %active_key.selector,
                 algorithm = %active_key.algorithm.as_label(),
+                key_id = ?active_key.key_id,
                 kek_version = active_key.key_encryption_version,
-                "Applied DKIM signature"
+                signing_duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                "DKIM signature applied"
             );
             Ok(Bytes::from(signed))
         }
         Err(err) => {
+            let elapsed = sign_start.elapsed();
             metrics.record_dkim_failure(err.reason.as_label());
+            metrics.observe_dkim_signing_duration(
+                active_key.algorithm.as_label(),
+                elapsed.as_secs_f64(),
+            );
             error!(
+                storage_key = %storage_key,
                 domain = %domain,
                 selector = %active_key.selector,
+                algorithm = %active_key.algorithm.as_label(),
+                key_id = ?active_key.key_id,
+                kek_version = active_key.key_encryption_version,
                 reason = %err.reason.as_label(),
                 policy = %effective_policy.as_label(),
+                signing_duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
                 error = %err.message,
                 "DKIM signing failed"
             );
             if effective_policy == DkimSigningPolicy::Required {
                 anyhow::bail!(
-                    "DKIM_SIGNING_FAILED ({}): {} [domain={domain}]",
+                    "DKIM_SIGNING_FAILED ({}): {} [domain={domain}, selector={}]",
                     err.reason.as_label(),
-                    err.message
+                    err.message,
+                    active_key.selector
                 );
             }
             warn!(
+                storage_key = %storage_key,
                 domain = %domain,
                 selector = %active_key.selector,
+                key_id = ?active_key.key_id,
                 "Sending unsigned payload because dkim_policy=optional"
             );
             Ok(raw)
@@ -341,7 +391,7 @@ async fn fetch_domain_dkim_state(
     }
 
     let key_row = sqlx::query(
-        r"SELECT selector, algorithm, public_key_dns_txt, encrypted_private_key, key_encryption_version
+        r"SELECT id::text AS key_id, selector, algorithm, public_key_dns_txt, encrypted_private_key, key_encryption_version
             FROM dkim_keys
            WHERE domain_id = $1 AND status = 'active'
            ORDER BY created_at DESC
@@ -352,6 +402,7 @@ async fn fetch_domain_dkim_state(
     .await?;
 
     let active_key = key_row.and_then(|row| {
+        let key_id: String = row.try_get("key_id").unwrap_or_default();
         let sel: String = row.try_get("selector").unwrap_or_default();
         let algo_str: String = row.try_get("algorithm").unwrap_or_default();
         let pub_txt: String = row.try_get("public_key_dns_txt").unwrap_or_default();
@@ -361,6 +412,7 @@ async fn fetch_domain_dkim_state(
             return None;
         }
         Some(StoredDkimKey {
+            key_id: (!key_id.is_empty()).then_some(key_id),
             dns_record_name: format!("{sel}._domainkey.{domain}"),
             domain: domain.to_string(),
             selector: sel,
@@ -380,6 +432,9 @@ async fn fetch_domain_dkim_state(
         domain = %domain,
         policy = %policy.as_label(),
         has_active_key = active_key.is_some(),
+        selector = ?active_key.as_ref().map(|k| k.selector.as_str()),
+        key_id = ?active_key.as_ref().and_then(|k| k.key_id.as_deref()),
+        algorithm = ?active_key.as_ref().map(|k| k.algorithm.as_label()),
         "Refreshed domain DKIM policy and active key from Postgres"
     );
 
@@ -727,6 +782,7 @@ mod tests {
         let (ver, bad_ct) = kek_ring.encrypt_with_active(b"corrupted-der").unwrap();
         let ring = Arc::new(DkimKeyRing::default());
         ring.install_active_key(StoredDkimKey {
+            key_id: Some("test-key-id".to_string()),
             domain: "fastconnect.in".to_string(),
             selector: "mp1".to_string(),
             algorithm: DkimAlgorithm::Rsa2048,

@@ -9,9 +9,15 @@ workspace = true
 [dependencies]
 aes-gcm.workspace = true
 anyhow.workspace = true
+base64.workspace = true
 hex.workspace = true
 mail-auth.workspace = true
+pkcs1 = "0.7"
+pkcs8 = "0.10"
 rand.workspace = true
+rsa = "0.9"
+sha2.workspace = true
+spki = "0.7"
 tokio.workspace = true
 zeroize.workspace = true
 
