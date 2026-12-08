@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AppDialog, Button, Input } from '@mail/ui';
+import { AppDialog, Button } from '@mail/ui';
 import { Bold, Clock, Italic, List, Paperclip, Send, Trash2, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
@@ -191,83 +191,115 @@ export function ComposeDialog({
           e.preventDefault();
           void handleFiles(e.dataTransfer.files);
         }}
-        className="space-y-3 text-xs"
+        className="space-y-3 text-sm"
       >
-        <div>
-          <div className="flex items-center gap-2">
-            <Input {...register('to')} placeholder="To (comma-separated)" />
-            <Button type="button" size="sm" variant="ghost" onClick={() => setShowCcBcc((v) => !v)}>
-              Cc/Bcc
-            </Button>
+        {/* Gmail-style Hairline Input Rows */}
+        <div className="divide-y divide-[var(--color-border)] border-y border-[var(--color-border)]">
+          <div className="flex items-center gap-2 py-2">
+            <span className="w-14 shrink-0 text-xs font-medium text-[var(--color-text-muted)]">To</span>
+            <input
+              {...register('to')}
+              placeholder="Recipients (comma-separated)"
+              className="w-full bg-transparent text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setShowCcBcc((v) => !v)}
+              className="shrink-0 text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
+            >
+              Cc / Bcc
+            </button>
           </div>
-          {errors.to && <p className="mt-1 text-[var(--color-danger)]">{errors.to.message}</p>}
-        </div>
+          {errors.to && <p className="py-1 text-xs text-[var(--color-danger)]">{errors.to.message}</p>}
 
-        {showCcBcc && (
-          <div className="grid grid-cols-2 gap-2">
-            <Input {...register('cc')} placeholder="Cc" />
-            <Input {...register('bcc')} placeholder="Bcc" />
-          </div>
-        )}
-
-        <div>
-          <Input {...register('subject')} placeholder="Subject" />
-          {errors.subject && (
-            <p className="mt-1 text-[var(--color-danger)]">{errors.subject.message}</p>
+          {showCcBcc && (
+            <>
+              <div className="flex items-center gap-2 py-2">
+                <span className="w-14 shrink-0 text-xs font-medium text-[var(--color-text-muted)]">Cc</span>
+                <input
+                  {...register('cc')}
+                  placeholder="Cc recipients"
+                  className="w-full bg-transparent text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-2 py-2">
+                <span className="w-14 shrink-0 text-xs font-medium text-[var(--color-text-muted)]">Bcc</span>
+                <input
+                  {...register('bcc')}
+                  placeholder="Bcc recipients"
+                  className="w-full bg-transparent text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none"
+                />
+              </div>
+            </>
           )}
-        </div>
 
-        <div className="flex items-center justify-between border border-[var(--color-border)] rounded-t-md bg-[var(--color-surface-muted)] px-2 py-1">
-          <div className="flex items-center gap-1">
-            <Button type="button" size="icon" variant="ghost" onClick={() => applyFormat('b')} title="Bold">
-              <Bold className="h-3.5 w-3.5" />
-            </Button>
-            <Button type="button" size="icon" variant="ghost" onClick={() => applyFormat('i')} title="Italic">
-              <Italic className="h-3.5 w-3.5" />
-            </Button>
-            <Button type="button" size="icon" variant="ghost" onClick={() => applyFormat('li')} title="List">
-              <List className="h-3.5 w-3.5" />
-            </Button>
+          <div className="flex items-center gap-2 py-2">
+            <span className="w-14 shrink-0 text-xs font-medium text-[var(--color-text-muted)]">Subject</span>
+            <input
+              {...register('subject')}
+              placeholder="Subject"
+              className="w-full bg-transparent text-sm font-medium text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none"
+            />
           </div>
-          <button
-            type="button"
-            onClick={() => setIsHtmlMode((v) => !v)}
-            className="text-[11px] text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
-          >
-            Mode: {isHtmlMode ? 'Rich HTML' : 'Plain text'}
-          </button>
+          {errors.subject && <p className="py-1 text-xs text-[var(--color-danger)]">{errors.subject.message}</p>}
         </div>
 
-        <textarea
-          {...register('body')}
-          rows={9}
-          placeholder="Write your message or drag & drop attachments here..."
-          className="w-full -mt-3 rounded-b-md border border-t-0 border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-sm text-[var(--color-text)] focus:outline-none"
-        />
-        {errors.body && <p className="text-[var(--color-danger)]">{errors.body.message}</p>}
+        {/* Formatting Strip + Editor */}
+        <div>
+          <div className="flex items-center justify-between rounded-t-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)]/60 px-2.5 py-1.5">
+            <div className="flex items-center gap-1">
+              <Button type="button" size="icon" variant="ghost" onClick={() => applyFormat('b')} title="Bold">
+                <Bold className="h-4 w-4" />
+              </Button>
+              <Button type="button" size="icon" variant="ghost" onClick={() => applyFormat('i')} title="Italic">
+                <Italic className="h-4 w-4" />
+              </Button>
+              <Button type="button" size="icon" variant="ghost" onClick={() => applyFormat('li')} title="Bulleted list">
+                <List className="h-4 w-4" />
+              </Button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsHtmlMode((v) => !v)}
+              className="text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
+            >
+              Mode: {isHtmlMode ? 'Rich HTML' : 'Plain text'}
+            </button>
+          </div>
+
+          <textarea
+            {...register('body')}
+            rows={10}
+            placeholder="Write your message or drag & drop attachments here..."
+            className="w-full rounded-b-lg border border-t-0 border-[var(--color-border)] bg-[var(--color-surface)] p-3.5 text-sm leading-relaxed text-[var(--color-text)] focus:outline-none"
+          />
+          {errors.body && <p className="mt-1 text-xs text-[var(--color-danger)]">{errors.body.message}</p>}
+        </div>
 
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {attachments.map((att, idx) => (
               <span
                 key={`${att.filename}-${idx}`}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-2 py-1"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-2.5 py-1 text-xs"
               >
-                <Paperclip className="h-3 w-3" />
-                {att.filename} ({Math.max(1, Math.round(att.sizeBytes / 1024))} KB)
+                <Paperclip className="h-3.5 w-3.5 text-[var(--color-text-muted)]" />
+                <span>{att.filename}</span>
+                <span className="text-[var(--color-text-muted)]">({Math.max(1, Math.round(att.sizeBytes / 1024))} KB)</span>
                 <button
                   type="button"
                   onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
                   className="text-[var(--color-text-muted)] hover:text-[var(--color-danger)] cursor-pointer"
+                  aria-label={`Remove ${att.filename}`}
                 >
-                  <Trash2 className="h-3 w-3" />
+                  <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </span>
             ))}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--color-border)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-3">
           <div className="flex items-center gap-2">
             <input
               ref={fileRef}
@@ -277,28 +309,32 @@ export function ComposeDialog({
               onChange={(e) => void handleFiles(e.target.files)}
             />
             <Button type="button" size="sm" variant="secondary" onClick={() => fileRef.current?.click()}>
-              <Upload className="h-3.5 w-3.5" /> Attach
+              <Upload className="h-4 w-4" /> Attach
             </Button>
-            <div className="inline-flex items-center gap-1 text-[var(--color-text-muted)]">
-              <Clock className="h-3.5 w-3.5" />
+            <div className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
+              <Clock className="h-4 w-4" />
               <input
                 type="datetime-local"
                 {...register('scheduledAt')}
-                className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-[11px]"
+                className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-xs text-[var(--color-text)]"
                 title="Optional scheduled send time"
               />
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {draftId && <span className="text-[11px] text-[var(--color-text-muted)]">Draft saved</span>}
+          <div className="flex items-center gap-2.5">
+            {draftId && <span className="text-xs text-[var(--color-text-muted)]">Draft saved</span>}
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
               Discard
             </Button>
-            <Button type="submit" disabled={isSubmitting}>
-              <Send className="h-3.5 w-3.5" />
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="inline-flex h-10 items-center gap-2 rounded-full bg-[var(--color-brand)] px-5 text-sm font-semibold text-white shadow-xs transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              <Send className="h-4 w-4" />
               {watched.scheduledAt ? 'Schedule' : 'Send'}
-            </Button>
+            </button>
           </div>
         </div>
       </form>
