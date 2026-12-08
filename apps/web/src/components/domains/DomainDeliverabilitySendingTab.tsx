@@ -1,7 +1,8 @@
 import { AppSwitch, Badge, Button, Input } from '@mail/ui';
+import { useQuery } from '@tanstack/react-query';
 import { AlertCircle, Server } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import type { DomainDetailResponse, DomainUpdatePatch } from '../../lib/api.js';
+import { useEffect, useMemo, useState } from 'react';
+import { api, type DomainDetailResponse, type DomainUpdatePatch } from '../../lib/api.js';
 import { DnsStateBadge, formatShortTimestamp } from './DomainStatusBadge.js';
 
 export function DomainDeliverabilityTab({ detail }: { detail: DomainDetailResponse }) {
@@ -146,13 +147,47 @@ export function DomainSendingConfigTab({
   updating: boolean;
 }) {
   const { domain, infra } = detail;
-  const [defaultSender, setDefaultSender] = useState(domain.defaultSenderLocalPart ?? 'noreply');
+  const [defaultSender, setDefaultSender] = useState(domain.defaultSenderLocalPart ?? '');
   const [returnPathDomain, setReturnPathDomain] = useState(domain.customReturnPathDomain ?? '');
   const [trackingDomain, setTrackingDomain] = useState(domain.customTrackingDomain ?? '');
   const [dailyLimit, setDailyLimit] = useState(domain.dailySendLimit !== null && domain.dailySendLimit !== undefined ? String(domain.dailySendLimit) : '');
 
+  const identitiesQuery = useQuery({
+    queryKey: ['sender-identities'],
+    queryFn: () => api.listSenderIdentities(),
+  });
+
+  const domainIdentities = useMemo(() => {
+    const all = identitiesQuery.data?.senderIdentities ?? [];
+    return all.filter(
+      (s) =>
+        s.domainId === domain.id ||
+        s.domainName.toLowerCase() === domain.domainName.toLowerCase()
+    );
+  }, [identitiesQuery.data, domain.id, domain.domainName]);
+
+  const identityOptions = useMemo(() => {
+    const opts = domainIdentities.map((s) => {
+      const localPart = s.fromEmail.split('@')[0] ?? s.fromEmail;
+      return {
+        value: localPart,
+        label: `${s.name} <${s.fromEmail}>${s.status !== 'active' ? ` (${s.status})` : ''}`,
+      };
+    });
+    if (
+      defaultSender &&
+      !opts.some((o) => o.value.toLowerCase() === defaultSender.toLowerCase())
+    ) {
+      opts.unshift({
+        value: defaultSender,
+        label: `${defaultSender}@${domain.domainName} (current)`,
+      });
+    }
+    return opts;
+  }, [domainIdentities, defaultSender, domain.domainName]);
+
   useEffect(() => {
-    setDefaultSender(domain.defaultSenderLocalPart ?? 'noreply');
+    setDefaultSender(domain.defaultSenderLocalPart ?? '');
     setReturnPathDomain(domain.customReturnPathDomain ?? '');
     setTrackingDomain(domain.customTrackingDomain ?? '');
     setDailyLimit(domain.dailySendLimit !== null && domain.dailySendLimit !== undefined ? String(domain.dailySendLimit) : '');
@@ -183,10 +218,30 @@ export function DomainSendingConfigTab({
       <div className="grid gap-4 sm:grid-cols-2 text-xs">
         <label className="space-y-1">
           <span className="font-medium text-[var(--color-text)]">Default Sender Identity</span>
-          <div className="flex items-center gap-1">
-            <Input value={defaultSender} onChange={(e) => setDefaultSender(e.target.value)} placeholder="noreply" />
-            <span className="font-mono text-[var(--color-text-muted)] shrink-0">@{domain.domainName}</span>
-          </div>
+          <select
+            value={defaultSender}
+            onChange={(e) => setDefaultSender(e.target.value)}
+            disabled={identitiesQuery.isLoading}
+            className="h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text)] focus:border-[var(--color-brand)] focus:outline-none disabled:opacity-60"
+          >
+            <option value="">
+              {identitiesQuery.isLoading
+                ? 'Loading sender identities...'
+                : identityOptions.length === 0
+                  ? `No sender identities for @${domain.domainName}`
+                  : 'Select default sender identity...'}
+            </option>
+            {identityOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          {!identitiesQuery.isLoading && domainIdentities.length === 0 && (
+            <span className="block text-[11px] text-[var(--color-text-muted)]">
+              Create a sender identity for @{domain.domainName} using Manage Sender Identities above.
+            </span>
+          )}
         </label>
 
         <label className="space-y-1">

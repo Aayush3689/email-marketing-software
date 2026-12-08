@@ -15,6 +15,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  Settings as SettingsIcon,
   Sun,
   User as UserIcon,
   Webhook,
@@ -44,6 +45,7 @@ import { DomainsView } from './views/DomainsView.js';
 import { MailboxesView } from './views/MailboxesView.js';
 import { OverviewView } from './views/OverviewView.js';
 import { ProfileView } from './views/ProfileView.js';
+import { SettingsView } from './views/SettingsView.js';
 import { WebhooksBillingView } from './views/WebhooksBillingView.js';
 
 const queryClient = new QueryClient({
@@ -57,7 +59,6 @@ const queryClient = new QueryClient({
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: BarChart3, end: true, keywords: 'overview stats analytics' },
-  { to: '/domains', label: 'Domains & DNS', icon: Globe, end: false, keywords: 'dkim spf dmarc dns' },
   { to: '/mailboxes', label: 'Mailboxes', icon: Inbox, end: false, keywords: 'imap webmail inbox' },
   { to: '/credentials', label: 'Developer Center', icon: KeyRound, end: false, keywords: 'api keys smtp' },
   { to: '/campaigns', label: 'Marketing & Audience', icon: Megaphone, end: false, keywords: 'subscribers broadcasts tags segments' },
@@ -67,6 +68,8 @@ const NAV_ITEMS = [
 
 const QUICK_JUMP_ITEMS = [
   ...NAV_ITEMS,
+  { to: '/settings', label: 'Settings', icon: SettingsIcon, end: false, keywords: 'general settings preferences' },
+  { to: '/domains', label: 'Domain and DNS', icon: Globe, end: false, keywords: 'dkim spf dmarc dns domains' },
   { to: '/profile', label: 'Profile & Account', icon: UserIcon, end: false, keywords: 'user password settings security' },
 ] as const;
 
@@ -305,6 +308,24 @@ function DashboardShell() {
 
         {/* Bottom Pinned Utilities & Profile Card */}
         <div className="space-y-2.5 pt-4">
+          <NavLink
+            to="/settings"
+            title={sidebarCollapsed ? 'Settings' : undefined}
+            onClick={() => setMobileNavOpen(false)}
+            className={({ isActive }) =>
+              `flex items-center ${
+                sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3'
+              } rounded-xl py-2.5 text-[15px] transition-colors ${
+                isActive || location.pathname.startsWith('/domains')
+                  ? 'bg-[var(--color-surface-muted)] font-semibold text-[var(--color-text)]'
+                  : 'font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]/60 hover:text-[var(--color-text)]'
+              }`
+            }
+          >
+            <SettingsIcon className="h-[18px] w-[18px] shrink-0" />
+            {!sidebarCollapsed && <span>Settings</span>}
+          </NavLink>
+
           {!sidebarCollapsed && (
             <div className="flex items-center justify-between gap-1 px-1">
               <button
@@ -385,6 +406,7 @@ function DashboardShell() {
             <Route path="/campaigns" element={<CampaignsView />} />
             <Route path="/webhooks" element={<WebhooksBillingView mode="webhooks" />} />
             <Route path="/billing" element={<WebhooksBillingView mode="billing" />} />
+            <Route path="/settings" element={<SettingsView user={activeUser} />} />
             <Route
               path="/profile"
               element={

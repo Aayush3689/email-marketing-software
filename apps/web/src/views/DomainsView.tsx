@@ -1,14 +1,12 @@
 import { AppDialog, Badge, Button, Card, EmptyState, Input } from '@mail/ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Activity,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
   ChevronRight,
   Globe,
-  History,
   Inbox,
   KeyRound,
   Plus,
@@ -24,20 +22,9 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { AddDomainWizard } from '../components/domains/AddDomainWizard.js';
 import { DnsProviderConnectionsDialog } from '../components/domains/DnsProviderConnectionsDialog.js';
-import {
-  DomainDeliverabilityTab,
-  DomainSendingConfigTab,
-} from '../components/domains/DomainDeliverabilitySendingTab.js';
-import { DomainDiagnosticsTab } from '../components/domains/DomainDiagnosticsTab.js';
-import {
-  DomainAuthenticationTab,
-  DomainDnsRecordsTab,
-} from '../components/domains/DomainDnsRecordsTab.js';
-import {
-  DomainHistoryTab,
-  DomainHostingTab,
-  DomainSecurityTab,
-} from '../components/domains/DomainHostingSecurityHistoryTabs.js';
+import { DomainSendingConfigTab } from '../components/domains/DomainDeliverabilitySendingTab.js';
+import { DomainDnsRecordsTab } from '../components/domains/DomainDnsRecordsTab.js';
+import { DomainHostingTab } from '../components/domains/DomainHostingSecurityHistoryTabs.js';
 import {
   DnsStateBadge,
   DomainHealthBadge,
@@ -47,23 +34,13 @@ import {
 } from '../components/domains/DomainStatusBadge.js';
 import { api, type DomainItem, type DomainUpdatePatch } from '../lib/api.js';
 
-type WorkspaceTab =
-  | 'overview'
-  | 'dns'
-  | 'authentication'
-  | 'diagnostics'
-  | 'sending'
-  | 'hosting'
-  | 'history';
+type WorkspaceTab = 'overview' | 'dns' | 'sending' | 'hosting';
 
 const WORKSPACE_TABS: Array<{ id: WorkspaceTab; label: string; icon: typeof Globe }> = [
   { id: 'overview', label: 'Overview', icon: Globe },
   { id: 'dns', label: 'DNS Setup', icon: ShieldCheck },
-  { id: 'authentication', label: 'Authentication', icon: KeyRound },
-  { id: 'diagnostics', label: 'Advanced Diagnostics', icon: Activity },
   { id: 'sending', label: 'Sending', icon: Send },
   { id: 'hosting', label: 'Inbound Hosting', icon: Inbox },
-  { id: 'history', label: 'History', icon: History },
 ];
 
 type NotificationTargetTab =
@@ -82,17 +59,14 @@ function mapNotificationTab(target: NotificationTargetTab): WorkspaceTab {
   switch (target) {
     case 'dns':
       return 'dns';
-    case 'authentication':
-      return 'authentication';
-    case 'diagnostics':
-    case 'security':
-      return 'diagnostics';
     case 'sending':
       return 'sending';
     case 'hosting':
       return 'hosting';
+    case 'authentication':
+    case 'diagnostics':
+    case 'security':
     case 'history':
-      return 'history';
     case 'deliverability':
     case 'overview':
     default:
@@ -238,53 +212,6 @@ export function DomainsView() {
     },
     onSettled: () => {
       setVerifyingRecordId(null);
-    },
-  });
-
-  const auditMutation = useMutation({
-    mutationFn: (domainId: string) =>
-      api.runDomainDiagnostics(domainId, false, { checkType: 'diagnostics', bypassCache: true }),
-    onSuccess: (_res, domainId) => {
-      invalidateDomainQueries(domainId);
-      toast.success('Live DNS audit completed.');
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : 'Diagnostics run failed');
-    },
-  });
-
-  const rotateDkimMutation = useMutation({
-    mutationFn: ({
-      domainId,
-      selector,
-      algorithm,
-    }: {
-      domainId: string;
-      selector?: string | undefined;
-      algorithm?: 'rsa2048' | 'ed25519' | undefined;
-    }) =>
-      api.rotateDomainDkim(domainId, {
-        ...(selector ? { selector } : {}),
-        ...(algorithm ? { algorithm } : {}),
-      }),
-    onSuccess: (_res, { domainId }) => {
-      invalidateDomainQueries(domainId);
-      toast.success('DKIM key generated and synced with mail engine. Publish the new TXT record before switching traffic.');
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : 'Failed to generate DKIM key');
-    },
-  });
-
-  const revokeDkimMutation = useMutation({
-    mutationFn: ({ domainId, keyId }: { domainId: string; keyId: string }) =>
-      api.revokeDomainDkim(domainId, keyId),
-    onSuccess: (_res, { domainId }) => {
-      invalidateDomainQueries(domainId);
-      toast.success('DKIM key revoked.');
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : 'Failed to revoke DKIM key');
     },
   });
 
@@ -679,49 +606,6 @@ export function DomainsView() {
               />
             )}
 
-            {activeTab === 'authentication' && (
-              <DomainAuthenticationTab
-                detail={detail}
-                onRotateDkim={(selector, algorithm) =>
-                  rotateDkimMutation.mutate({
-                    domainId: detail.domain.id,
-                    ...(selector ? { selector } : {}),
-                    ...(algorithm ? { algorithm } : {}),
-                  })
-                }
-                rotatingDkim={rotateDkimMutation.isPending}
-                onRevokeDkim={(keyId) =>
-                  revokeDkimMutation.mutate({ domainId: detail.domain.id, keyId })
-                }
-                onUpdateSettings={(patch) =>
-                  updateSettingsMutation.mutate({ domainId: detail.domain.id, patch })
-                }
-                updatingSettings={updateSettingsMutation.isPending}
-              />
-            )}
-
-            {activeTab === 'diagnostics' && (
-              <div className="space-y-8">
-                <DomainDiagnosticsTab
-                  detail={detail}
-                  onAudit={() => auditMutation.mutate(detail.domain.id)}
-                  auditing={auditMutation.isPending}
-                />
-                <div className="border-t border-[var(--color-border)] pt-6">
-                  <DomainDeliverabilityTab detail={detail} />
-                </div>
-                <div className="border-t border-[var(--color-border)] pt-6">
-                  <DomainSecurityTab
-                    detail={detail}
-                    onUpdateSettings={(patch) =>
-                      updateSettingsMutation.mutate({ domainId: detail.domain.id, patch })
-                    }
-                    updating={updateSettingsMutation.isPending}
-                  />
-                </div>
-              </div>
-            )}
-
             {activeTab === 'sending' && (
               <div className="space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 px-4 py-3 text-xs">
@@ -752,8 +636,6 @@ export function DomainsView() {
                 }
               />
             )}
-
-            {activeTab === 'history' && <DomainHistoryTab detail={detail} />}
           </div>
         )}
 
