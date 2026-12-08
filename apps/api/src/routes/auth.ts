@@ -46,7 +46,12 @@ export interface AuthStore {
   listUsers?(): Promise<UserAccount[]>;
   updateUser?(
     userId: string,
-    patch: { status?: 'active' | 'suspended'; platformRole?: PlatformRole }
+    patch: {
+      status?: 'active' | 'suspended';
+      platformRole?: PlatformRole;
+      fullName?: string;
+      passwordHash?: string;
+    }
   ): Promise<UserAccount | null>;
   setUserTotpSecret?(userId: string, secret: string, enableMfa: boolean): Promise<void>;
   createUserAndOrg(input: {
@@ -85,12 +90,19 @@ export class InMemoryAuthStore implements AuthStore {
 
   async updateUser(
     userId: string,
-    patch: { status?: 'active' | 'suspended'; platformRole?: PlatformRole }
+    patch: {
+      status?: 'active' | 'suspended';
+      platformRole?: PlatformRole;
+      fullName?: string;
+      passwordHash?: string;
+    }
   ): Promise<UserAccount | null> {
     const user = this.users.get(userId);
     if (!user) return null;
     if (patch.status !== undefined) user.status = patch.status;
     if (patch.platformRole !== undefined) user.platformRole = patch.platformRole;
+    if (patch.fullName !== undefined) user.fullName = patch.fullName;
+    if (patch.passwordHash !== undefined) user.passwordHash = patch.passwordHash;
     return user;
   }
 
@@ -400,6 +412,64 @@ export function createAuthRouter(deps: {
             mfaEnabled: user.mfaEnabled,
           }
         : null,
+    });
+  });
+
+  const updateProfileSchema = z
+    .object({
+      fullName: z.string().trim().min(2).max(120).optional(),
+      currentPassword: z.string().min(1).max(128).optional(),
+      newPassword: z.string().min(8).max(128).optional(),
+    })
+    .refine(
+      (data) => data.fullName !== undefined || data.newPassword !== undefined,
+      'At least one field must be provided to update'
+    )
+    .refine(
+      (data) => !data.newPassword || Boolean(data.currentPassword),
+      'Current password is required to set a new password'
+    );
+
+  router.patch('/auth/me', requireAuth(deps.jwtSecret), async (req, res) => {
+    const body = updateProfileSchema.parse(req.body);
+    const user = await deps.store.findUserById(req.auth!.sub);
+    if (!user || user.status !== 'active') {
+      throw new AppError(401, 'UNAUTHORIZED', 'Account inactive');
+    }
+    if (!deps.store.updateUser) {
+      throw new AppError(501, 'NOT_IMPLEMENTED', 'Profile update is not supported');
+    }
+
+    const patch: { fullName?: string; passwordHash?: string } = {};
+    if (body.fullName !== undefined) {
+      patch.fullName = body.fullName;
+    }
+    if (body.newPassword !== undefined) {
+      const valid = await verifyPasswordArgon2id(
+        body.currentPassword ?? '',
+        user.passwordHash
+      );
+      if (!valid) {
+        throw new AppError(400, 'INVALID_CREDENTIALS', 'Current password is incorrect');
+      }
+      patch.passwordHash = await hashPasswordArgon2id(body.newPassword);
+    }
+
+    const updated = await deps.store.updateUser(user.id, patch);
+    if (!updated) {
+      throw new AppError(404, 'NOT_FOUND', 'User not found');
+    }
+
+    res.json({
+      user: {
+        id: updated.id,
+        email: updated.email,
+        fullName: updated.fullName,
+        platformRole: updated.platformRole,
+        orgId: updated.orgId,
+        orgRole: updated.orgRole,
+        mfaEnabled: updated.mfaEnabled,
+      },
     });
   });
 

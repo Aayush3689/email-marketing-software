@@ -190,13 +190,30 @@ export class PgAuthStore implements AuthStore {
 
   async updateUser(
     userId: string,
-    patch: { status?: 'active' | 'suspended'; platformRole?: UserAccount['platformRole'] }
+    patch: {
+      status?: 'active' | 'suspended';
+      platformRole?: UserAccount['platformRole'];
+      fullName?: string;
+      passwordHash?: string;
+    }
   ): Promise<UserAccount | null> {
     const current = await this.findUserById(userId);
     if (!current) return null;
     await this.pool.query(
-      `UPDATE users SET status = COALESCE($2, status), platform_role = COALESCE($3, platform_role), updated_at = NOW() WHERE id = $1`,
-      [userId, patch.status ?? null, patch.platformRole ?? null]
+      `UPDATE users
+          SET status = COALESCE($2, status),
+              platform_role = COALESCE($3, platform_role),
+              full_name = COALESCE($4, full_name),
+              password_hash = COALESCE($5, password_hash),
+              updated_at = NOW()
+        WHERE id = $1`,
+      [
+        userId,
+        patch.status ?? null,
+        patch.platformRole ?? null,
+        patch.fullName ?? null,
+        patch.passwordHash ?? null,
+      ]
     );
     return this.findUserById(userId);
   }

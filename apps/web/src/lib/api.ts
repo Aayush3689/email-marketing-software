@@ -179,6 +179,8 @@ export interface AuthUser {
   fullName: string;
   orgId: string | null;
   orgRole: string | null;
+  platformRole?: string;
+  mfaEnabled?: boolean;
 }
 
 export interface DomainItem {
@@ -494,6 +496,15 @@ export const api = {
       body: JSON.stringify(body),
     }),
   me: () => apiFetch<{ user: AuthUser }>('/v1/auth/me'),
+  updateProfile: (body: {
+    fullName?: string;
+    currentPassword?: string;
+    newPassword?: string;
+  }) =>
+    apiFetch<{ user: AuthUser }>('/v1/auth/me', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   getFeatures: () => apiFetch<{ autoDnsSetupEnabled: boolean }>('/v1/features'),
   logout: () =>
     apiFetch<void>('/v1/auth/logout', {
