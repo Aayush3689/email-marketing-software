@@ -6,6 +6,7 @@ import {
   Globe,
   Inbox,
   KeyRound,
+  LayoutTemplate,
   LogOut,
   MailCheck,
   Megaphone,
@@ -14,6 +15,7 @@ import {
   MoreVertical,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   Search,
   Settings as SettingsIcon,
   Sun,
@@ -423,7 +425,7 @@ function DashboardShell() {
           }
         >
           {!fullScreen && (
-            <header className="flex items-center justify-between gap-4 border-b border-[var(--color-border)] px-5 py-4 sm:px-7 lg:px-8 lg:py-5">
+            <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--color-border)] px-5 py-4 sm:px-7 lg:px-8 lg:py-5">
               <h1 className="fc-page-title text-[var(--color-text)]">
                 {(() => {
                   const p = location.pathname;
@@ -440,6 +442,28 @@ function DashboardShell() {
                   return 'FastConnect';
                 })()}
               </h1>
+
+              {location.pathname.startsWith('/subscribers') && (
+                <div className="flex items-center gap-2.5">
+                  <Button onClick={() => window.dispatchEvent(new CustomEvent('fc:add-subscriber'))}>
+                    <Plus className="h-4 w-4" /> Add Subscriber
+                  </Button>
+                </div>
+              )}
+
+              {location.pathname.startsWith('/broadcasts') && (
+                <div className="flex items-center gap-2.5">
+                  <Button
+                    variant="secondary"
+                    onClick={() => window.dispatchEvent(new CustomEvent('fc:open-templates'))}
+                  >
+                    <LayoutTemplate className="h-4 w-4" /> Templates
+                  </Button>
+                  <Button onClick={() => window.dispatchEvent(new CustomEvent('fc:new-broadcast'))}>
+                    <Plus className="h-4 w-4" /> New broadcast
+                  </Button>
+                </div>
+              )}
             </header>
           )}
 

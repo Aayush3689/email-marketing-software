@@ -17,7 +17,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '../../lib/api.js';
 import { invalidateAllTagDependents, useCentralTags } from './TagSelector.js';
@@ -76,6 +76,12 @@ export function SubscribersSection({
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   const activeTag = initialTagFilter || tagFilter;
+
+  useEffect(() => {
+    const onAdd = () => setAddOpen(true);
+    window.addEventListener('fc:add-subscriber', onAdd);
+    return () => window.removeEventListener('fc:add-subscriber', onAdd);
+  }, []);
 
   const subsQuery = useQuery({
     queryKey: ['subscribers', { search, statusFilter, activeTag, segmentFilter, sourceFilter, sortBy, page }],
@@ -258,44 +264,13 @@ export function SubscribersSection({
 
   return (
     <div className="space-y-4">
-      {/* Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold text-[var(--color-text)]">Subscribers ({total})</h3>
-          <p className="text-xs text-[var(--color-text-muted)]">
-            Single source of truth for your audience — organized via normalized tags, attributes, and segments without duplicate records.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant={tagSidebarOpen ? 'primary' : 'secondary'}
-            onClick={() => setTagSidebarOpen((v) => !v)}
-          >
-            <PanelRight className="h-3.5 w-3.5" />
-            Tags Sidebar
-          </Button>
-          <Button size="sm" variant="secondary" onClick={handleExportCsv}>
-            <Download className="h-3.5 w-3.5" />
-            {selectedIds.size > 0 ? `Export Selected (${selectedIds.size})` : 'Export CSV'}
-          </Button>
-          <Button size="sm" variant="secondary" onClick={onOpenImportWizard}>
-            Import CSV Wizard
-          </Button>
-          <Button size="sm" onClick={() => setAddOpen(true)}>
-            <Plus className="h-3.5 w-3.5" />
-            Add Subscriber
-          </Button>
-        </div>
-      </div>
-
-      {/* Filters */}
-      <Card className="p-3">
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+      {/* Filters & Quick Utilities */}
+      <Card className="p-3.5">
+        <div className="flex flex-wrap items-center gap-2.5 text-sm">
           <div className="relative min-w-[200px] flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--color-text-muted)]" />
+            <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[var(--color-text-muted)]" />
             <Input
-              className="pl-8"
+              className="pl-9"
               placeholder="Search email or name..."
               value={search}
               onChange={(e) => {
@@ -369,7 +344,7 @@ export function SubscribersSection({
 
           <select
             aria-label="Sort subscribers"
-            className="h-9 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5"
+            className="h-10 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as 'recent' | 'oldest' | 'engagement' | 'email')}
           >
@@ -378,6 +353,22 @@ export function SubscribersSection({
             <option value="engagement">Highest engagement</option>
             <option value="email">Email A-Z</option>
           </select>
+
+          <Button
+            size="sm"
+            variant={tagSidebarOpen ? 'primary' : 'secondary'}
+            onClick={() => setTagSidebarOpen((v) => !v)}
+          >
+            <PanelRight className="h-4 w-4" />
+            Tags
+          </Button>
+          <Button size="sm" variant="secondary" onClick={handleExportCsv}>
+            <Download className="h-4 w-4" />
+            {selectedIds.size > 0 ? `Export (${selectedIds.size})` : 'Export CSV'}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={onOpenImportWizard}>
+            Import CSV
+          </Button>
         </div>
       </Card>
 

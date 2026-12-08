@@ -184,11 +184,13 @@ export function BroadcastsSection({
   onOpenTemplates,
   pendingTemplate,
   onClearPendingTemplate,
+  openPickTemplateKey = 0,
 }: {
   initialMode?: 'broadcasts' | 'analytics';
   onOpenTemplates?: () => void;
   pendingTemplate?: SelectedBroadcastTemplatePayload | null;
   onClearPendingTemplate?: () => void;
+  openPickTemplateKey?: number;
 }) {
   const qc = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<'all' | CampaignItem['status']>('all');
@@ -223,6 +225,15 @@ export function BroadcastsSection({
       onClearPendingTemplate?.();
     }
   }, [pendingTemplate, onClearPendingTemplate]);
+
+  useEffect(() => {
+    if (openPickTemplateKey > 0) {
+      setComposerCampaign(null);
+      setSelectedTemplate(null);
+      setTemplateFilter('all');
+      setComposerMode('pick-template');
+    }
+  }, [openPickTemplateKey]);
 
   const allDomains = domainsQuery.data?.domains ?? [];
   const campaigns = campaignsQuery.data?.campaigns ?? [];
@@ -556,17 +567,6 @@ export function BroadcastsSection({
               </button>
             ))}
           </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {onOpenTemplates && (
-            <Button variant="secondary" onClick={onOpenTemplates}>
-              <LayoutTemplate className="h-4 w-4" /> Templates
-            </Button>
-          )}
-          <Button onClick={openNewComposer}>
-            <Plus className="h-4 w-4" /> New broadcast
-          </Button>
         </div>
       </div>
 
