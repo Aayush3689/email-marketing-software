@@ -208,7 +208,7 @@ function DashboardShell() {
           mobileNavOpen ? 'flex' : 'hidden'
         } relative z-20 w-full ${
           sidebarCollapsed ? 'md:w-[76px]' : 'md:w-[272px]'
-        } md:sticky md:top-0 md:h-screen md:overflow-y-auto shrink-0 flex-col justify-between border-b md:border-b-0 md:border-r border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-4 transition-[width] duration-200 md:flex`}
+        } md:sticky md:top-0 md:h-screen md:overflow-y-auto shrink-0 flex-col justify-between border-b md:border-b-0 border-[var(--color-border)] bg-[var(--color-bg)] px-3.5 py-4 transition-[width] duration-200 md:flex`}
       >
         <div className="space-y-4">
           {/* Top Brand + Collapse Row */}
@@ -398,37 +398,60 @@ function DashboardShell() {
       </aside>
 
       {/* Main Content */}
-      <main className="min-w-0 flex-1 p-5 md:p-8">
-        <div className="mx-auto max-w-6xl">
-          <Routes>
-            <Route path="/" element={<OverviewView />} />
-            <Route path="/domains" element={<DomainsView />} />
-            <Route path="/mailboxes" element={<MailboxesView />} />
-            <Route path="/credentials" element={<CredentialsView />} />
-            <Route path="/subscribers" element={<CampaignsView mode="subscribers" />} />
-            <Route path="/broadcasts" element={<CampaignsView mode="broadcasts" />} />
-            <Route path="/campaigns" element={<Navigate to="/broadcasts" replace />} />
-            <Route path="/webhooks" element={<WebhooksBillingView mode="webhooks" />} />
-            <Route path="/billing" element={<WebhooksBillingView mode="billing" />} />
-            <Route path="/settings" element={<SettingsView user={activeUser} />} />
-            <Route
-              path="/profile"
-              element={
-                activeUser ? (
-                  <ProfileView
-                    user={activeUser}
-                    onUserUpdated={handleUserUpdated}
-                    onLogout={handleLogout}
-                    dark={dark}
-                    onToggleDark={() => setDark((d) => !d)}
-                  />
-                ) : (
-                  <Navigate to="/" replace />
-                )
-              }
-            />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+      <main className="flex min-w-0 flex-1 flex-col md:pt-2.5 md:pr-2.5 md:pb-2.5">
+        <div className="flex flex-1 flex-col overflow-hidden bg-[var(--color-surface)] md:rounded-2xl md:border md:border-[var(--color-border)]">
+          <header className="flex items-center justify-between gap-4 border-b border-[var(--color-border)] px-6 py-4">
+            <h1 className="text-[18px] font-semibold tracking-tight text-[var(--color-text)]">
+              {(() => {
+                const p = location.pathname;
+                if (p === '/') return activeUser ? `Welcome back, ${activeUser.fullName}` : 'Dashboard';
+                if (p.startsWith('/subscribers')) return 'Subscribers';
+                if (p.startsWith('/broadcasts')) return 'Broadcasts';
+                if (p.startsWith('/mailboxes')) return 'Mailboxes';
+                if (p.startsWith('/credentials')) return 'Developer Center';
+                if (p.startsWith('/webhooks')) return 'Webhooks & Events';
+                if (p.startsWith('/billing')) return 'Billing & Quotas';
+                if (p.startsWith('/settings')) return 'Settings';
+                if (p.startsWith('/domains')) return 'Domain & DNS';
+                if (p.startsWith('/profile')) return 'Profile & Account';
+                return 'FastConnect';
+              })()}
+            </h1>
+          </header>
+
+          <div className="flex-1 p-5 md:p-7">
+            <div className="mx-auto max-w-6xl">
+              <Routes>
+                <Route path="/" element={<OverviewView />} />
+                <Route path="/domains" element={<DomainsView />} />
+                <Route path="/mailboxes" element={<MailboxesView />} />
+                <Route path="/credentials" element={<CredentialsView />} />
+                <Route path="/subscribers" element={<CampaignsView mode="subscribers" />} />
+                <Route path="/broadcasts" element={<CampaignsView mode="broadcasts" />} />
+                <Route path="/campaigns" element={<Navigate to="/broadcasts" replace />} />
+                <Route path="/webhooks" element={<WebhooksBillingView mode="webhooks" />} />
+                <Route path="/billing" element={<WebhooksBillingView mode="billing" />} />
+                <Route path="/settings" element={<SettingsView user={activeUser} />} />
+                <Route
+                  path="/profile"
+                  element={
+                    activeUser ? (
+                      <ProfileView
+                        user={activeUser}
+                        onUserUpdated={handleUserUpdated}
+                        onLogout={handleLogout}
+                        dark={dark}
+                        onToggleDark={() => setDark((d) => !d)}
+                      />
+                    ) : (
+                      <Navigate to="/" replace />
+                    )
+                  }
+                />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </div>
+          </div>
         </div>
       </main>
 

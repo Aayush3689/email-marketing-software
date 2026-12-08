@@ -119,13 +119,7 @@ function SettingsSection({
 
 export function SettingsView({ user }: SettingsViewProps) {
   return (
-    <div className="mx-auto max-w-3xl space-y-8">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-[var(--color-text)]">
-          Settings
-        </h1>
-      </div>
-
+    <div className="mx-auto max-w-3xl space-y-7">
       {user && (
         <div className="flex items-center gap-4">
           <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--color-brand-soft)] text-xl font-bold text-[var(--color-brand)]">

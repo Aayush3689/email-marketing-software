@@ -38,6 +38,10 @@
   --color-warning: #f59e0b;
 }
 
+html {
+  font-size: 14px;
+}
+
 body {
   background-color: var(--color-bg);
   color: var(--color-text);

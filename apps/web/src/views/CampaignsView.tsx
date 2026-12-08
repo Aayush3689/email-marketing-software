@@ -100,15 +100,10 @@ export function CampaignsView({ mode }: CampaignsViewProps) {
   if (mode === 'subscribers') {
     return (
       <div className="space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-[var(--color-text)]">
-              Subscribers
-            </h1>
-            <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-              Manage your unified subscriber audience with central tags, dynamic segments, custom fields, CSV imports, and suppressions.
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <p className="text-sm text-[var(--color-text-muted)]">
+            Manage your unified subscriber audience with central tags, dynamic segments, custom fields, CSV imports, and suppressions.
+          </p>
           <Card
             onClick={() => setAudienceTab('subscribers')}
             className="cursor-pointer px-4 py-2.5 hover:border-[var(--color-brand)] transition-colors"
@@ -167,15 +162,10 @@ export function CampaignsView({ mode }: CampaignsViewProps) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[var(--color-text)]">
-            Broadcasts
-          </h1>
-          <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-            Compose, schedule, and analyze email broadcasts, drip sequences, sender identities, and templates.
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <p className="text-sm text-[var(--color-text-muted)]">
+          Compose, schedule, and analyze email broadcasts, drip sequences, sender identities, and templates.
+        </p>
         <div className="flex flex-wrap gap-3">
           <Card
             onClick={() => setMarketingTab('broadcasts')}

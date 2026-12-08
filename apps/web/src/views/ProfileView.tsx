@@ -107,15 +107,10 @@ export function ProfileView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[var(--color-text)]">
-            Profile &amp; Account
-          </h1>
-          <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-            Manage your personal details, password, and workspace session preferences.
-          </p>
-        </div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-sm text-[var(--color-text-muted)]">
+          Manage your personal details, password, and workspace session preferences.
+        </p>
         <div className="flex items-center gap-2">
           <Button variant="secondary" size="sm" onClick={onToggleDark}>
             {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
