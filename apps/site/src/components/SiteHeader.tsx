@@ -19,6 +19,27 @@ export function SiteHeader() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const navRef = useRef<HTMLElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const cancelCloseTimer = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const handleMenuEnter = (key: Exclude<DropdownKey, null>) => {
+    cancelCloseTimer();
+    setOpenMenu(key);
+  };
+
+  const handleMenuLeave = () => {
+    cancelCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setOpenMenu(null);
+      closeTimerRef.current = null;
+    }, 140);
+  };
 
   useEffect(() => {
     setOpenMenu(null);
@@ -53,25 +74,27 @@ export function SiteHeader() {
   }, []);
 
   const renderDropdownPanel = (items: readonly NavLinkItem[], twoCols = true) => (
-    <div
-      className={`absolute left-1/2 top-full z-50 mt-2 -translate-x-1/2 rounded-xl border border-[#E5E0D5] bg-white p-3 text-[#22252A] shadow-xl ${
-        twoCols ? 'w-[540px] grid grid-cols-2 gap-1.5' : 'w-[340px] grid grid-cols-1 gap-1'
-      }`}
-    >
-      {items.map((item) => (
-        <Link
-          key={item.to}
-          to={item.to}
-          className="rounded-lg p-2.5 transition-colors hover:bg-[#FAF8F4] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0E6B53]"
-        >
-          <div className="text-sm font-semibold text-[#1E2220]">{item.label}</div>
-          {item.description && (
-            <div className="mt-0.5 text-xs leading-snug text-[#5C6460]">
-              {item.description}
-            </div>
-          )}
-        </Link>
-      ))}
+    <div className="absolute left-1/2 top-full z-50 -translate-x-1/2 pt-2">
+      <div
+        className={`rounded-xl border border-[#E5E0D5] bg-white p-3 text-[#22252A] shadow-xl ${
+          twoCols ? 'w-[540px] grid grid-cols-2 gap-1.5' : 'w-[340px] grid grid-cols-1 gap-1'
+        }`}
+      >
+        {items.map((item) => (
+          <Link
+            key={item.to}
+            to={item.to}
+            className="rounded-lg p-2.5 transition-colors hover:bg-[#FAF8F4] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0E6B53]"
+          >
+            <div className="text-sm font-semibold text-[#1E2220]">{item.label}</div>
+            {item.description && (
+              <div className="mt-0.5 text-xs leading-snug text-[#5C6460]">
+                {item.description}
+              </div>
+            )}
+          </Link>
+        ))}
+      </div>
     </div>
   );
 
@@ -115,8 +138,8 @@ export function SiteHeader() {
           <nav aria-label="Main navigation" className="hidden items-center gap-1 lg:flex">
             <div
               className="relative"
-              onMouseEnter={() => setOpenMenu('product')}
-              onMouseLeave={() => setOpenMenu(null)}
+              onMouseEnter={() => handleMenuEnter('product')}
+              onMouseLeave={handleMenuLeave}
             >
               <button
                 type="button"
@@ -144,8 +167,8 @@ export function SiteHeader() {
 
             <div
               className="relative"
-              onMouseEnter={() => setOpenMenu('developers')}
-              onMouseLeave={() => setOpenMenu(null)}
+              onMouseEnter={() => handleMenuEnter('developers')}
+              onMouseLeave={handleMenuLeave}
             >
               <button
                 type="button"
@@ -165,8 +188,8 @@ export function SiteHeader() {
 
             <div
               className="relative"
-              onMouseEnter={() => setOpenMenu('resources')}
-              onMouseLeave={() => setOpenMenu(null)}
+              onMouseEnter={() => handleMenuEnter('resources')}
+              onMouseLeave={handleMenuLeave}
             >
               <button
                 type="button"
