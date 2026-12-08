@@ -1,5 +1,4 @@
-import type {
-  AutomationItem,
+﻿import type {
   EmailSequenceItem,
   SegmentConditionGroup,
   SegmentConditionRule,
@@ -74,13 +73,6 @@ export function createMarketingPlatformRouter(deps: {
       consentSource: parsed.consentSource,
       ...(parsed.consentedAt ? { consentedAt: parsed.consentedAt } : {}),
     });
-    if (parsed.tags.length > 0 && deps.store.triggerAutomationForSubscriber) {
-      for (const tagName of parsed.tags) {
-        await Promise.resolve(
-          deps.store.triggerAutomationForSubscriber(req.auth!.orgId!, 'tag_added', result.subscriber.id, { tagName })
-        ).catch(() => 0);
-      }
-    }
     res.status(result.created ? 201 : 200).json(result);
   });
 
@@ -187,16 +179,6 @@ export function createMarketingPlatformRouter(deps: {
       resolvedTagName = found.name;
     }
     const result = await deps.store.bulkSubscribersAction(orgId, body.ids, body.action, resolvedTagName);
-    if (body.action === 'add_tag' && resolvedTagName && deps.store.triggerAutomationForSubscriber) {
-      for (const subId of body.ids) {
-        await Promise.resolve(
-          deps.store.triggerAutomationForSubscriber(orgId, 'tag_added', subId, {
-            ...(body.tagId ? { tagId: body.tagId } : {}),
-            tagName: resolvedTagName,
-          })
-        ).catch(() => 0);
-      }
-    }
     res.json(result);
   });
 
@@ -220,13 +202,6 @@ export function createMarketingPlatformRouter(deps: {
       .parse(req.body);
     const subscriber = await deps.store.updateSubscriber(req.auth!.orgId!, String(req.params.id ?? ''), body);
     if (!subscriber) throw new AppError(404, 'NOT_FOUND', 'Subscriber not found');
-    if (body.addTags?.length && deps.store.triggerAutomationForSubscriber) {
-      for (const tagName of body.addTags) {
-        await Promise.resolve(
-          deps.store.triggerAutomationForSubscriber(req.auth!.orgId!, 'tag_added', subscriber.id, { tagName })
-        ).catch(() => 0);
-      }
-    }
     res.json({ subscriber });
   });
 
@@ -379,64 +354,6 @@ export function createMarketingPlatformRouter(deps: {
     const sequences = deps.store.listSequences ? await deps.store.listSequences(req.auth!.orgId!) : [];
     res.json({ sequences });
   });
-
-  async function validateAutomationNodes(
-    orgId: string,
-    nodes: unknown[],
-    requireActiveForPublish: boolean
-  ): Promise<unknown[]> {
-    if (!deps.senderIdentityStore || !deps.domainStore) return nodes;
-    const out: unknown[] = [];
-    for (const rawNode of nodes) {
-      if (!rawNode || typeof rawNode !== 'object') {
-        out.push(rawNode);
-        continue;
-      }
-      const node = { ...(rawNode as Record<string, unknown>) };
-      const config =
-        node.config && typeof node.config === 'object' ? { ...(node.config as Record<string, unknown>) } : {};
-      const senderIdentityId = typeof config.senderIdentityId === 'string' && config.senderIdentityId.trim()
-        ? config.senderIdentityId.trim()
-        : null;
-      const fromEmail = typeof config.fromEmail === 'string' && config.fromEmail.trim() ? config.fromEmail.trim() : null;
-
-      if (senderIdentityId) {
-        const { identity } = await assertAuthorizedSenderIdentity({
-          orgId,
-          senderIdentityId,
-          senderIdentityStore: deps.senderIdentityStore,
-          domainStore: deps.domainStore,
-        });
-        if (fromEmail && fromEmail.toLowerCase() !== identity.fromEmail.toLowerCase()) {
-          throw new AppError(403, 'SENDER_SPOOFING_REJECTED', 'Automation From email cannot override selected sender identity');
-        }
-        config.senderIdentityId = identity.id;
-        config.domainId = identity.domainId;
-        config.fromEmail = identity.fromEmail;
-        if (!config.fromName || typeof config.fromName !== 'string' || !config.fromName.trim()) {
-          config.fromName = identity.name;
-        }
-        if (config.replyTo === undefined && identity.replyToEmail) {
-          config.replyTo = identity.replyToEmail;
-        }
-        node.config = config;
-      } else if (fromEmail) {
-        throw new AppError(
-          403,
-          'SENDER_IDENTITY_REQUIRED',
-          'Arbitrary From email input in automation actions is not permitted; select a configured sender identity'
-        );
-      } else if (requireActiveForPublish && node.type === 'action_send_email') {
-        throw new AppError(
-          400,
-          'SENDER_IDENTITY_REQUIRED',
-          'Select an active verified sender identity for every email step before publishing an automation'
-        );
-      }
-      out.push(node);
-    }
-    return out;
-  }
 
   router.post('/sequences', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
     if (!deps.store.createSequence) throw new AppError(501, 'NOT_SUPPORTED', 'Sequences unavailable');
@@ -602,239 +519,6 @@ export function createMarketingPlatformRouter(deps: {
       ? await deps.store.listSequenceEnrollments(req.auth!.orgId!, String(req.params.id ?? ''))
       : [];
     res.json({ enrollments });
-  });
-
-  // =========================================================================
-  // 5. Visual Automations
-  // =========================================================================
-  router.get('/automations', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
-    const automations = deps.store.listAutomations ? await deps.store.listAutomations(req.auth!.orgId!) : [];
-    res.json({ automations });
-  });
-
-  router.post('/automations', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
-    if (!deps.store.createAutomation) throw new AppError(501, 'NOT_SUPPORTED', 'Automations unavailable');
-    const orgId = req.auth!.orgId!;
-    const body = z
-      .object({
-        name: z.string().min(2).max(120),
-        description: z.string().max(300).default(''),
-        triggerType: z.enum(['tag_added', 'segment_joined', 'form_submitted', 'landing_page_signup', 'api_event']),
-        triggerConfig: z.record(z.string(), z.unknown()).default({}),
-        nodes: z.array(z.any()).default([]),
-        edges: z.array(z.any()).default([]),
-      })
-      .parse(req.body);
-    const validatedNodes = await validateAutomationNodes(orgId, body.nodes, false);
-    const automation = await deps.store.createAutomation(orgId, {
-      ...body,
-      nodes: validatedNodes,
-    } as Parameters<NonNullable<MarketingStore['createAutomation']>>[1]);
-    res.status(201).json({ automation });
-  });
-
-  router.patch('/automations/:id', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
-    if (!deps.store.updateAutomation) throw new AppError(501, 'NOT_SUPPORTED', 'Automations unavailable');
-    const orgId = req.auth!.orgId!;
-    const id = String(req.params.id ?? '');
-    const body = z
-      .object({
-        name: z.string().min(2).max(120).optional(),
-        description: z.string().max(300).optional(),
-        status: z.enum(['draft', 'published', 'paused']).optional(),
-        triggerType: z.enum(['tag_added', 'segment_joined', 'form_submitted', 'landing_page_signup', 'api_event']).optional(),
-        triggerConfig: z.record(z.string(), z.unknown()).optional(),
-        nodes: z.array(z.any()).optional(),
-        edges: z.array(z.any()).optional(),
-      })
-      .parse(req.body);
-
-    const existing = deps.store.listAutomations ? (await deps.store.listAutomations(orgId)).find((a) => a.id === id) : undefined;
-    if (!existing && deps.store.listAutomations) throw new AppError(404, 'NOT_FOUND', 'Automation not found');
-    const nextStatus = body.status ?? existing?.status ?? 'draft';
-    const nodesToValidate = body.nodes ?? existing?.nodes ?? [];
-    const validatedNodes = await validateAutomationNodes(orgId, nodesToValidate, nextStatus === 'published');
-
-    const automation = await deps.store.updateAutomation(orgId, id, {
-      ...body,
-      ...(body.nodes !== undefined ? { nodes: validatedNodes } : {}),
-    } as Partial<AutomationItem>);
-    if (!automation) throw new AppError(404, 'NOT_FOUND', 'Automation not found');
-    res.json({ automation });
-  });
-
-  router.delete('/automations/:id', auth, requireOrgRole(['owner', 'admin']), async (req, res) => {
-    if (!deps.store.deleteAutomation) throw new AppError(501, 'NOT_SUPPORTED', 'Automations unavailable');
-    if (!(await deps.store.deleteAutomation(req.auth!.orgId!, String(req.params.id ?? '')))) {
-      throw new AppError(404, 'NOT_FOUND', 'Automation not found');
-    }
-    res.status(204).send();
-  });
-
-  router.get('/automations/runs', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
-    const automationId = typeof req.query.automationId === 'string' ? req.query.automationId : undefined;
-    const runs = deps.store.listAutomationRuns ? await deps.store.listAutomationRuns(req.auth!.orgId!, automationId) : [];
-    res.json({ runs });
-  });
-
-  router.post('/automations/:id/trigger', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
-    if (!deps.store.runSpecificAutomation) throw new AppError(501, 'NOT_SUPPORTED', 'Automation execution unavailable');
-    const body = z.object({ subscriberId: z.string().min(1), context: z.record(z.string(), z.unknown()).optional() }).parse(req.body);
-    const run = await deps.store.runSpecificAutomation(req.auth!.orgId!, String(req.params.id ?? ''), body.subscriberId, body.context);
-    if (!run) throw new AppError(404, 'NOT_FOUND', 'Automation or subscriber not found');
-    res.status(201).json({ run });
-  });
-
-  // =========================================================================
-  // 6. Growth: Forms & Landing Pages (Authenticated + Public)
-  // =========================================================================
-  router.get('/forms', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
-    const forms = deps.store.listForms ? await deps.store.listForms(req.auth!.orgId!) : [];
-    res.json({ forms });
-  });
-
-  router.post('/forms', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
-    if (!deps.store.createForm) throw new AppError(501, 'NOT_SUPPORTED', 'Forms unavailable');
-    const body = z
-      .object({
-        name: z.string().min(2).max(120),
-        formType: z.enum(['inline', 'popup', 'embedded']).default('inline'),
-        title: z.string().max(200).default('Join our newsletter'),
-        description: z.string().max(500).default(''),
-        buttonText: z.string().max(60).default('Subscribe'),
-        successMessage: z.string().max(300).default('Thanks for subscribing!'),
-        redirectUrl: z.string().url().nullable().default(null),
-        consentText: z.string().max(300).default('I agree to receive email updates.'),
-        doubleOptIn: z.boolean().default(false),
-        fields: z.array(z.object({ key: z.string(), label: z.string(), required: z.boolean() })).default([]),
-        tagIds: z.array(z.string()).default([]),
-        published: z.boolean().default(true),
-      })
-      .parse(req.body);
-    const form = await deps.store.createForm(req.auth!.orgId!, body);
-    res.status(201).json({ form });
-  });
-
-  router.patch('/forms/:id', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
-    if (!deps.store.updateForm) throw new AppError(501, 'NOT_SUPPORTED', 'Forms unavailable');
-    const body = z
-      .object({
-        name: z.string().min(2).max(120).optional(),
-        formType: z.enum(['inline', 'popup', 'embedded']).optional(),
-        title: z.string().max(200).optional(),
-        description: z.string().max(500).optional(),
-        buttonText: z.string().max(60).optional(),
-        successMessage: z.string().max(300).optional(),
-        redirectUrl: z.string().url().nullable().optional(),
-        consentText: z.string().max(300).optional(),
-        doubleOptIn: z.boolean().optional(),
-        tagIds: z.array(z.string()).optional(),
-        published: z.boolean().optional(),
-      })
-      .parse(req.body);
-    const form = await deps.store.updateForm(req.auth!.orgId!, String(req.params.id ?? ''), body as Record<string, unknown>);
-    if (!form) throw new AppError(404, 'NOT_FOUND', 'Form not found');
-    res.json({ form });
-  });
-
-  router.delete('/forms/:id', auth, requireOrgRole(['owner', 'admin']), async (req, res) => {
-    if (!deps.store.deleteForm) throw new AppError(501, 'NOT_SUPPORTED', 'Forms unavailable');
-    if (!(await deps.store.deleteForm(req.auth!.orgId!, String(req.params.id ?? '')))) {
-      throw new AppError(404, 'NOT_FOUND', 'Form not found');
-    }
-    res.status(204).send();
-  });
-
-  router.get('/landing-pages', auth, requireOrgRole(['owner', 'admin', 'developer', 'read_only_analyst']), async (req, res) => {
-    const landingPages = deps.store.listLandingPages ? await deps.store.listLandingPages(req.auth!.orgId!) : [];
-    res.json({ landingPages });
-  });
-
-  router.post('/landing-pages', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
-    if (!deps.store.createLandingPage) throw new AppError(501, 'NOT_SUPPORTED', 'Landing pages unavailable');
-    const body = z
-      .object({
-        slug: z.string().trim().toLowerCase().min(2).max(80).regex(/^[a-z0-9-]+$/, 'Slug must be alphanumeric with hyphens'),
-        title: z.string().min(2).max(140),
-        headline: z.string().min(2).max(200),
-        subheadline: z.string().max(400).default(''),
-        bodyHtml: z.string().max(200_000).default(''),
-        heroImageUrl: z.string().url().nullable().default(null),
-        templateKey: z.string().default('minimal'),
-        buttonText: z.string().max(60).default('Get Updates'),
-        customDomain: z.string().nullable().default(null),
-        formId: z.string().nullable().default(null),
-        tagIds: z.array(z.string()).default([]),
-        published: z.boolean().default(false),
-      })
-      .parse(req.body);
-    const landingPage = await deps.store.createLandingPage(req.auth!.orgId!, body);
-    res.status(201).json({ landingPage });
-  });
-
-  router.patch('/landing-pages/:id', auth, requireOrgRole(['owner', 'admin', 'developer']), async (req, res) => {
-    if (!deps.store.updateLandingPage) throw new AppError(501, 'NOT_SUPPORTED', 'Landing pages unavailable');
-    const body = z
-      .object({
-        title: z.string().min(2).max(140).optional(),
-        headline: z.string().min(2).max(200).optional(),
-        subheadline: z.string().max(400).optional(),
-        bodyHtml: z.string().max(200_000).optional(),
-        heroImageUrl: z.string().url().nullable().optional(),
-        buttonText: z.string().max(60).optional(),
-        customDomain: z.string().nullable().optional(),
-        formId: z.string().nullable().optional(),
-        tagIds: z.array(z.string()).optional(),
-        published: z.boolean().optional(),
-      })
-      .parse(req.body);
-    const landingPage = await deps.store.updateLandingPage(req.auth!.orgId!, String(req.params.id ?? ''), body as Record<string, unknown>);
-    if (!landingPage) throw new AppError(404, 'NOT_FOUND', 'Landing page not found');
-    res.json({ landingPage });
-  });
-
-  router.delete('/landing-pages/:id', auth, requireOrgRole(['owner', 'admin']), async (req, res) => {
-    if (!deps.store.deleteLandingPage) throw new AppError(501, 'NOT_SUPPORTED', 'Landing pages unavailable');
-    if (!(await deps.store.deleteLandingPage(req.auth!.orgId!, String(req.params.id ?? '')))) {
-      throw new AppError(404, 'NOT_FOUND', 'Landing page not found');
-    }
-    res.status(204).send();
-  });
-
-  // Public unauthenticated form & landing page endpoints
-  router.get('/public/forms/:formId', async (req, res) => {
-    if (!deps.store.getPublicForm) throw new AppError(404, 'NOT_FOUND', 'Form not found');
-    const form = await deps.store.getPublicForm(String(req.params.formId ?? ''));
-    if (!form) throw new AppError(404, 'NOT_FOUND', 'Form not found');
-    res.json({ form });
-  });
-
-  router.post('/public/forms/:formId/submit', async (req, res) => {
-    if (!deps.store.submitPublicForm) throw new AppError(404, 'NOT_FOUND', 'Form not found');
-    const body = z
-      .object({
-        email: emailAddressSchema,
-        firstName: z.string().max(120).optional(),
-        lastName: z.string().max(120).optional(),
-        attributes: z.record(z.string(), z.string()).optional(),
-        consentAccepted: z.boolean().default(true),
-      })
-      .parse(req.body);
-    if (!body.consentAccepted) throw new AppError(400, 'CONSENT_REQUIRED', 'Explicit consent is required');
-    const result = await deps.store.submitPublicForm(String(req.params.formId ?? ''), {
-      email: body.email,
-      ...(body.firstName !== undefined ? { firstName: body.firstName } : {}),
-      ...(body.lastName !== undefined ? { lastName: body.lastName } : {}),
-      ...(body.attributes !== undefined ? { attributes: body.attributes } : {}),
-    });
-    res.status(201).json(result);
-  });
-
-  router.get('/public/pages/:slug', async (req, res) => {
-    if (!deps.store.getPublicLandingPage) throw new AppError(404, 'NOT_FOUND', 'Page not found');
-    const page = await deps.store.getPublicLandingPage(String(req.params.slug ?? ''));
-    if (!page) throw new AppError(404, 'NOT_FOUND', 'Landing page not found');
-    res.json({ landingPage: page });
   });
 
   return router;

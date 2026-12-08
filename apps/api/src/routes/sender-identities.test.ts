@@ -541,50 +541,5 @@ describe('Centralized Sender Identity Management & Tenant Isolation', () => {
     assert.equal(seqJson.sequence.senderIdentityId, secondarySenderAId);
     assert.equal(seqJson.sequence.fromEmail, 'newsletter@brand-a.test');
     assert.equal(seqJson.sequence.domainId, verifiedDomainAId);
-
-    // Reject arbitrary fromEmail inside automation action node
-    const badAuto = await fetch(`${baseUrl}/v1/automations`, {
-      method: 'POST',
-      headers: hA,
-      body: JSON.stringify({
-        name: 'Spoof Auto',
-        triggerType: 'api_event',
-        nodes: [
-          {
-            id: 'n1',
-            type: 'action_send_email',
-            label: 'Spoofed Send',
-            config: { fromEmail: 'spoof@external.test' },
-          },
-        ],
-        edges: [],
-      }),
-    });
-    assert.equal(badAuto.status, 403);
-
-    // Valid automation email node using Org A's senderIdentityId
-    const okAuto = await fetch(`${baseUrl}/v1/automations`, {
-      method: 'POST',
-      headers: hA,
-      body: JSON.stringify({
-        name: 'Authorized Auto',
-        triggerType: 'api_event',
-        nodes: [
-          {
-            id: 'n1',
-            type: 'action_send_email',
-            label: 'Welcome Email',
-            config: { senderIdentityId: primarySenderAId },
-          },
-        ],
-        edges: [],
-      }),
-    });
-    assert.equal(okAuto.status, 201);
-    const autoJson = (await okAuto.json()) as {
-      automation: { nodes: Array<{ config: { fromEmail?: string; domainId?: string } }> };
-    };
-    assert.equal(autoJson.automation.nodes[0]?.config.fromEmail, 'support@brand-a.test');
-    assert.equal(autoJson.automation.nodes[0]?.config.domainId, verifiedDomainAId);
   });
 });

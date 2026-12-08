@@ -18,6 +18,7 @@ import {
   Settings as SettingsIcon,
   Sun,
   User as UserIcon,
+  Users,
   Webhook,
   X,
 } from 'lucide-react';
@@ -59,9 +60,10 @@ const queryClient = new QueryClient({
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: BarChart3, end: true, keywords: 'overview stats analytics' },
+  { to: '/subscribers', label: 'Subscribers', icon: Users, end: false, keywords: 'audience contacts tags segments custom fields import export suppressions' },
+  { to: '/broadcasts', label: 'Broadcasts', icon: Megaphone, end: false, keywords: 'campaigns emails templates sender identities analytics' },
   { to: '/mailboxes', label: 'Mailboxes', icon: Inbox, end: false, keywords: 'imap webmail inbox' },
   { to: '/credentials', label: 'Developer Center', icon: KeyRound, end: false, keywords: 'api keys smtp' },
-  { to: '/campaigns', label: 'Marketing & Audience', icon: Megaphone, end: false, keywords: 'subscribers broadcasts tags segments' },
   { to: '/webhooks', label: 'Webhooks & Events', icon: Webhook, end: false, keywords: 'logs events callbacks' },
   { to: '/billing', label: 'Billing & Quotas', icon: CreditCard, end: false, keywords: 'plan upgrade usage' },
 ] as const;
@@ -403,7 +405,9 @@ function DashboardShell() {
             <Route path="/domains" element={<DomainsView />} />
             <Route path="/mailboxes" element={<MailboxesView />} />
             <Route path="/credentials" element={<CredentialsView />} />
-            <Route path="/campaigns" element={<CampaignsView />} />
+            <Route path="/subscribers" element={<CampaignsView mode="subscribers" />} />
+            <Route path="/broadcasts" element={<CampaignsView mode="broadcasts" />} />
+            <Route path="/campaigns" element={<Navigate to="/broadcasts" replace />} />
             <Route path="/webhooks" element={<WebhooksBillingView mode="webhooks" />} />
             <Route path="/billing" element={<WebhooksBillingView mode="billing" />} />
             <Route path="/settings" element={<SettingsView user={activeUser} />} />

@@ -4,7 +4,6 @@ import type {
   ApiKeySummary,
   AudienceEstimate,
   AudienceSelectionSpec,
-  AutomationItem,
   AutomationRunItem,
   BroadcastAnalyticsSummary,
   ContactImportJobItem,
@@ -37,8 +36,6 @@ import type {
   EmailEventType,
   EmailSequenceItem,
   EmailTemplateBlock,
-  GrowthFormItem,
-  LandingPageItem,
   MessageSourceType,
   Route53DelegationTemplate,
   SegmentConditionGroup,
@@ -1177,34 +1174,6 @@ export const api = {
     }),
   listSequenceEnrollments: (id: string) =>
     apiFetch<{ enrollments: SequenceEnrollmentItem[] }>(`/v1/sequences/${id}/enrollments`),
-
-  listAutomations: () => apiFetch<{ automations: AutomationItem[] }>('/v1/automations'),
-  createAutomation: (body: Record<string, unknown>) =>
-    apiFetch<{ automation: AutomationItem }>('/v1/automations', { method: 'POST', body: JSON.stringify(body) }),
-  updateAutomation: (id: string, body: Record<string, unknown>) =>
-    apiFetch<{ automation: AutomationItem }>(`/v1/automations/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteAutomation: (id: string) => apiFetch<void>(`/v1/automations/${id}`, { method: 'DELETE' }),
-  listAutomationRuns: (automationId?: string) =>
-    apiFetch<{ runs: AutomationRunItem[] }>(`/v1/automations/runs${automationId ? `?automationId=${encodeURIComponent(automationId)}` : ''}`),
-  triggerAutomation: (id: string, subscriberId: string) =>
-    apiFetch<{ run: AutomationRunItem }>(`/v1/automations/${id}/trigger`, {
-      method: 'POST',
-      body: JSON.stringify({ subscriberId }),
-    }),
-
-  listForms: () => apiFetch<{ forms: GrowthFormItem[] }>('/v1/forms'),
-  createForm: (body: Record<string, unknown>) =>
-    apiFetch<{ form: GrowthFormItem }>('/v1/forms', { method: 'POST', body: JSON.stringify(body) }),
-  updateForm: (id: string, body: Record<string, unknown>) =>
-    apiFetch<{ form: GrowthFormItem }>(`/v1/forms/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteForm: (id: string) => apiFetch<void>(`/v1/forms/${id}`, { method: 'DELETE' }),
-
-  listLandingPages: () => apiFetch<{ landingPages: LandingPageItem[] }>('/v1/landing-pages'),
-  createLandingPage: (body: Record<string, unknown>) =>
-    apiFetch<{ landingPage: LandingPageItem }>('/v1/landing-pages', { method: 'POST', body: JSON.stringify(body) }),
-  updateLandingPage: (id: string, body: Record<string, unknown>) =>
-    apiFetch<{ landingPage: LandingPageItem }>(`/v1/landing-pages/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteLandingPage: (id: string) => apiFetch<void>(`/v1/landing-pages/${id}`, { method: 'DELETE' }),
 
   listWebhooks: () => apiFetch<{ webhooks: WebhookEndpointItem[] }>('/v1/webhooks'),
   createWebhook: (body: { url: string; eventTypes: EmailEventType[] }) =>

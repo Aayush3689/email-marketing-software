@@ -161,7 +161,7 @@ export function DomainsView() {
     } catch {
       // ignore storage errors
     }
-    navigate('/campaigns');
+    navigate('/broadcasts');
   }
 
   const verifyAllMutation = useMutation({

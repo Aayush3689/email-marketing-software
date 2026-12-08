@@ -1,10 +1,7 @@
-import { randomUUID } from 'node:crypto';
+﻿import { randomUUID } from 'node:crypto';
 import type {
   AudienceEstimate,
   AudienceSelectionSpec,
-  AutomationEdge,
-  AutomationItem,
-  AutomationNode,
   AutomationRunItem,
   BroadcastAnalyticsSummary,
   ContactImportJobItem,
@@ -12,8 +9,6 @@ import type {
   EmailEventType,
   EmailSequenceItem,
   EmailTemplateBlock,
-  GrowthFormItem,
-  LandingPageItem,
   SegmentConditionGroup,
   SegmentConditionRule,
   SegmentItem,
@@ -325,27 +320,6 @@ export interface MarketingStore {
   deleteSequence?(orgId: string, id: string): Promise<boolean> | boolean;
   enrollInSequence?(orgId: string, sequenceId: string, subscriberId: string): Promise<SequenceEnrollmentItem> | SequenceEnrollmentItem;
   listSequenceEnrollments?(orgId: string, sequenceId: string): Promise<SequenceEnrollmentItem[]> | SequenceEnrollmentItem[];
-
-  listAutomations?(orgId: string): Promise<AutomationItem[]> | AutomationItem[];
-  createAutomation?(orgId: string, input: { name: string; description?: string; triggerType: AutomationItem['triggerType']; triggerConfig?: Record<string, unknown>; nodes?: AutomationNode[]; edges?: AutomationEdge[] }): Promise<AutomationItem> | AutomationItem;
-  updateAutomation?(orgId: string, id: string, patch: Partial<AutomationItem>): Promise<AutomationItem | null> | AutomationItem | null;
-  deleteAutomation?(orgId: string, id: string): Promise<boolean> | boolean;
-  listAutomationRuns?(orgId: string, automationId?: string): Promise<AutomationRunItem[]> | AutomationRunItem[];
-  triggerAutomationForSubscriber?(orgId: string, triggerType: AutomationItem['triggerType'], subscriberId: string, context?: Record<string, unknown>): Promise<number> | number;
-  runSpecificAutomation?(orgId: string, automationId: string, subscriberId: string, context?: Record<string, unknown>): Promise<AutomationRunItem | null> | AutomationRunItem | null;
-
-  listForms?(orgId: string): Promise<GrowthFormItem[]> | GrowthFormItem[];
-  createForm?(orgId: string, input: Partial<GrowthFormItem> & { name: string }): Promise<GrowthFormItem> | GrowthFormItem;
-  updateForm?(orgId: string, id: string, patch: Partial<GrowthFormItem>): Promise<GrowthFormItem | null> | GrowthFormItem | null;
-  deleteForm?(orgId: string, id: string): Promise<boolean> | boolean;
-  getPublicForm?(formId: string): Promise<GrowthFormItem | null> | GrowthFormItem | null;
-  submitPublicForm?(formId: string, payload: { email: string; firstName?: string; lastName?: string; attributes?: Record<string, string>; landingPageId?: string }): Promise<{ subscriber: SubscriberRecord; doubleOptIn: boolean; confirmToken?: string; successMessage: string; redirectUrl: string | null }> | { subscriber: SubscriberRecord; doubleOptIn: boolean; confirmToken?: string; successMessage: string; redirectUrl: string | null };
-
-  listLandingPages?(orgId: string): Promise<LandingPageItem[]> | LandingPageItem[];
-  createLandingPage?(orgId: string, input: Partial<LandingPageItem> & { slug: string; title: string; headline: string }): Promise<LandingPageItem> | LandingPageItem;
-  updateLandingPage?(orgId: string, id: string, patch: Partial<LandingPageItem>): Promise<LandingPageItem | null> | LandingPageItem | null;
-  deleteLandingPage?(orgId: string, id: string): Promise<boolean> | boolean;
-  getPublicLandingPage?(slug: string): Promise<LandingPageItem | null> | LandingPageItem | null;
 }
 
 export class InMemoryMarketingStore implements MarketingStore {
@@ -361,11 +335,6 @@ export class InMemoryMarketingStore implements MarketingStore {
   private readonly subscriberEvents = new Map<string, Array<{ id: string; eventType: string; source: string | null; detail: unknown; createdAt: string }>>();
   private readonly sequences = new Map<string, EmailSequenceItem>();
   private readonly enrollments = new Map<string, SequenceEnrollmentItem>();
-  private readonly automations = new Map<string, AutomationItem>();
-  private readonly automationRuns = new Map<string, AutomationRunItem>();
-  private readonly forms = new Map<string, GrowthFormItem>();
-  private readonly landingPages = new Map<string, LandingPageItem>();
-  private readonly optInTokens = new Map<string, { orgId: string; subscriberId: string }>();
 
   private syncTagsForOrg(orgId: string, names: string[]): void {
     const now = new Date().toISOString();
@@ -655,14 +624,13 @@ export class InMemoryMarketingStore implements MarketingStore {
     const allEvs = analyticsStore ? await analyticsStore.queryEvents(orgId, { range: '30d', recipient: sub.email }) : [];
     const suppression = this.listSuppressions(orgId).find((s) => s.email === sub.email.toLowerCase()) ?? null;
     const enrollments = [...this.enrollments.values()].filter((e) => e.subscriberId === id);
-    const automationRuns = [...this.automationRuns.values()].filter((r) => r.subscriberId === id);
     return {
       subscriber: sub,
       events: this.subscriberEvents.get(id) ?? [],
       deliveries: [],
       emailActivity: allEvs.map((e) => ({ id: e.id, eventType: e.eventType, detail: e.detail, createdAt: e.createdAt })),
       enrollments,
-      automationRuns,
+      automationRuns: [],
       suppression,
     };
   }
@@ -1606,296 +1574,6 @@ export class InMemoryMarketingStore implements MarketingStore {
     const seq = this.sequences.get(sequenceId);
     if (!seq || seq.organizationId !== orgId) return [];
     return [...this.enrollments.values()].filter((e) => e.sequenceId === sequenceId);
-  }
-
-  // --- Visual Automations ---
-  listAutomations(orgId: string): AutomationItem[] {
-    return [...this.automations.values()]
-      .filter((a) => a.organizationId === orgId)
-      .map((a) => ({
-        ...a,
-        runCount: [...this.automationRuns.values()].filter((r) => r.automationId === a.id).length,
-      }));
-  }
-
-  createAutomation(
-    orgId: string,
-    input: {
-      name: string;
-      description?: string;
-      triggerType: AutomationItem['triggerType'];
-      triggerConfig?: Record<string, unknown>;
-      nodes?: AutomationNode[];
-      edges?: AutomationEdge[];
-    }
-  ): AutomationItem {
-    const now = new Date().toISOString();
-    const rec: AutomationItem = {
-      id: randomUUID(),
-      organizationId: orgId,
-      name: input.name,
-      description: input.description ?? '',
-      status: 'draft',
-      triggerType: input.triggerType,
-      triggerConfig: input.triggerConfig ?? {},
-      nodes: input.nodes ?? [],
-      edges: input.edges ?? [],
-      runCount: 0,
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.automations.set(rec.id, rec);
-    return rec;
-  }
-
-  updateAutomation(orgId: string, id: string, patch: Partial<AutomationItem>): AutomationItem | null {
-    const a = this.automations.get(id);
-    if (!a || a.organizationId !== orgId) return null;
-    if (patch.name !== undefined) a.name = patch.name;
-    if (patch.description !== undefined) a.description = patch.description;
-    if (patch.status !== undefined) a.status = patch.status;
-    if (patch.triggerType !== undefined) a.triggerType = patch.triggerType;
-    if (patch.triggerConfig !== undefined) a.triggerConfig = patch.triggerConfig;
-    if (patch.nodes !== undefined) a.nodes = patch.nodes;
-    if (patch.edges !== undefined) a.edges = patch.edges;
-    a.updatedAt = new Date().toISOString();
-    return a;
-  }
-
-  deleteAutomation(orgId: string, id: string): boolean {
-    const a = this.automations.get(id);
-    if (!a || a.organizationId !== orgId) return false;
-    return this.automations.delete(id);
-  }
-
-  listAutomationRuns(orgId: string, automationId?: string): AutomationRunItem[] {
-    return [...this.automationRuns.values()].filter((r) => {
-      const a = this.automations.get(r.automationId);
-      return a && a.organizationId === orgId && (!automationId || r.automationId === automationId);
-    });
-  }
-
-  private executeAutomationGraphSync(orgId: string, a: AutomationItem, sub: SubscriberRecord): AutomationRunItem {
-    let current = a.nodes.find((n) => n.type === 'trigger') ?? a.nodes[0];
-    let steps = 0;
-    const runId = randomUUID();
-    const visited = new Set<string>();
-    while (current && steps < 25) {
-      steps += 1;
-      if (visited.has(current.id)) break;
-      visited.add(current.id);
-      const resolvedTag = (conf: Record<string, unknown>): string | null => {
-        if (typeof conf.tagId === 'string' && conf.tagId) {
-          return this.tags.get(conf.tagId)?.name ?? (typeof conf.tagName === 'string' ? conf.tagName : null);
-        }
-        return typeof conf.tagName === 'string' ? conf.tagName : null;
-      };
-      const tagTarget = resolvedTag(current.config);
-      if (current.type === 'action_add_tag' && tagTarget) {
-        this.updateSubscriber(orgId, sub.id, { addTags: [tagTarget] });
-      } else if (current.type === 'action_remove_tag' && tagTarget) {
-        this.updateSubscriber(orgId, sub.id, { removeTags: [tagTarget] });
-      } else if (current.type === 'action_update_field' && typeof current.config.fieldKey === 'string') {
-        this.updateSubscriber(orgId, sub.id, {
-          attributes: { [current.config.fieldKey]: String(current.config.value ?? '') },
-        });
-      } else if (current.type === 'action_subscribe_sequence' && typeof current.config.sequenceId === 'string') {
-        this.enrollInSequence(orgId, current.config.sequenceId, sub.id);
-      } else if (current.type === 'end') {
-        break;
-      }
-      let nextEdge = a.edges.find((e) => e.source === current!.id && (!e.branch || e.branch === 'next'));
-      if (current.type === 'condition' && tagTarget) {
-        const hasTag = sub.tags.some((t) => t.toLowerCase() === tagTarget.toLowerCase());
-        nextEdge = a.edges.find((e) => e.source === current!.id && e.branch === (hasTag ? 'yes' : 'no'));
-      }
-      current = nextEdge ? a.nodes.find((n) => n.id === nextEdge.target) : undefined;
-    }
-    const run: AutomationRunItem = {
-      id: runId,
-      automationId: a.id,
-      subscriberId: sub.id,
-      subscriberEmail: sub.email,
-      currentNodeId: current?.id ?? null,
-      status: 'completed',
-      nextRunAt: null,
-      startedAt: new Date().toISOString(),
-      completedAt: new Date().toISOString(),
-    };
-    this.automationRuns.set(run.id, run);
-    return run;
-  }
-
-  triggerAutomationForSubscriber(
-    orgId: string,
-    triggerType: AutomationItem['triggerType'],
-    subscriberId: string,
-    context?: Record<string, unknown>
-  ): number {
-    const sub = this.contacts.get(subscriberId);
-    if (!sub || sub.organizationId !== orgId) return 0;
-    let launched = 0;
-    for (const a of this.automations.values()) {
-      if (a.organizationId !== orgId || a.status !== 'published' || a.triggerType !== triggerType) continue;
-      if (triggerType === 'tag_added' && (a.triggerConfig.tagId || a.triggerConfig.tagName)) {
-        const expectedById =
-          typeof a.triggerConfig.tagId === 'string' && a.triggerConfig.tagId
-            ? this.tags.get(a.triggerConfig.tagId)?.name
-            : undefined;
-        const expected = String(expectedById ?? a.triggerConfig.tagName ?? '').toLowerCase();
-        const actual = String(context?.tagName ?? '').toLowerCase();
-        if (expected && actual && actual !== expected) continue;
-        if (a.triggerConfig.tagId && context?.tagId && a.triggerConfig.tagId !== context.tagId) continue;
-      }
-      this.executeAutomationGraphSync(orgId, a, sub);
-      launched += 1;
-    }
-    return launched;
-  }
-
-  runSpecificAutomation(orgId: string, automationId: string, subscriberId: string): AutomationRunItem | null {
-    const a = this.automations.get(automationId);
-    const sub = this.contacts.get(subscriberId);
-    if (!a || a.organizationId !== orgId || !sub || sub.organizationId !== orgId) return null;
-    return this.executeAutomationGraphSync(orgId, a, sub);
-  }
-
-  // --- Growth: Forms & Landing Pages ---
-  listForms(orgId: string): GrowthFormItem[] {
-    return [...this.forms.values()].filter((f) => f.organizationId === orgId);
-  }
-
-  createForm(orgId: string, input: Partial<GrowthFormItem> & { name: string }): GrowthFormItem {
-    const now = new Date().toISOString();
-    const rec: GrowthFormItem = {
-      id: randomUUID(),
-      organizationId: orgId,
-      name: input.name,
-      formType: input.formType ?? 'inline',
-      title: input.title ?? 'Subscribe to our newsletter',
-      description: input.description ?? '',
-      buttonText: input.buttonText ?? 'Subscribe',
-      successMessage: input.successMessage ?? 'Thanks for subscribing!',
-      redirectUrl: input.redirectUrl ?? null,
-      consentText: input.consentText ?? 'I agree to receive email updates.',
-      doubleOptIn: input.doubleOptIn ?? false,
-      fields: input.fields ?? [{ key: 'firstName', label: 'First name', required: false }],
-      tagIds: input.tagIds ?? [],
-      published: input.published ?? true,
-      submissionCount: 0,
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.forms.set(rec.id, rec);
-    return rec;
-  }
-
-  updateForm(orgId: string, id: string, patch: Partial<GrowthFormItem>): GrowthFormItem | null {
-    const f = this.forms.get(id);
-    if (!f || f.organizationId !== orgId) return null;
-    Object.assign(f, patch, { updatedAt: new Date().toISOString() });
-    return f;
-  }
-
-  deleteForm(orgId: string, id: string): boolean {
-    const f = this.forms.get(id);
-    if (!f || f.organizationId !== orgId) return false;
-    return this.forms.delete(id);
-  }
-
-  getPublicForm(formId: string): GrowthFormItem | null {
-    const f = this.forms.get(formId);
-    return f && f.published ? f : null;
-  }
-
-  submitPublicForm(
-    formId: string,
-    payload: { email: string; firstName?: string; lastName?: string; attributes?: Record<string, string>; landingPageId?: string }
-  ) {
-    const f = this.forms.get(formId);
-    if (!f || !f.published) throw new AppError(404, 'FORM_NOT_FOUND', 'Signup form not found');
-    const tagNames = f.tagIds.map((id) => this.tags.get(id)?.name ?? '').filter(Boolean);
-    const { subscriber } = this.upsertSubscriber(f.organizationId, {
-      email: payload.email,
-      firstName: payload.firstName ?? '',
-      lastName: payload.lastName ?? '',
-      status: f.doubleOptIn ? 'pending_confirmation' : 'subscribed',
-      tags: tagNames,
-      attributes: payload.attributes ?? {},
-      consentSource: `form:${f.name}`,
-    });
-    f.submissionCount += 1;
-    let confirmToken: string | undefined;
-    if (f.doubleOptIn) {
-      confirmToken = randomUUID();
-      this.optInTokens.set(confirmToken, { orgId: f.organizationId, subscriberId: subscriber.id });
-    } else {
-      this.triggerAutomationForSubscriber(f.organizationId, 'form_submitted', subscriber.id, { formId: f.id });
-    }
-    return {
-      subscriber,
-      doubleOptIn: f.doubleOptIn,
-      ...(confirmToken ? { confirmToken } : {}),
-      successMessage: f.successMessage,
-      redirectUrl: f.redirectUrl,
-    };
-  }
-
-  listLandingPages(orgId: string): LandingPageItem[] {
-    return [...this.landingPages.values()].filter((p) => p.organizationId === orgId);
-  }
-
-  createLandingPage(
-    orgId: string,
-    input: Partial<LandingPageItem> & { slug: string; title: string; headline: string }
-  ): LandingPageItem {
-    const cleanSlug = input.slug.trim().toLowerCase();
-    const dup = [...this.landingPages.values()].find((p) => p.slug === cleanSlug);
-    if (dup) throw new AppError(409, 'SLUG_EXISTS', `Landing page slug "${cleanSlug}" is already taken`);
-    const now = new Date().toISOString();
-    const rec: LandingPageItem = {
-      id: randomUUID(),
-      organizationId: orgId,
-      slug: cleanSlug,
-      title: input.title,
-      headline: input.headline,
-      subheadline: input.subheadline ?? '',
-      bodyHtml: sanitizeMarketingHtml(input.bodyHtml ?? ''),
-      heroImageUrl: input.heroImageUrl ?? null,
-      templateKey: input.templateKey ?? 'minimal',
-      buttonText: input.buttonText ?? 'Get Updates',
-      customDomain: input.customDomain ?? null,
-      formId: input.formId ?? null,
-      tagIds: input.tagIds ?? [],
-      published: input.published ?? false,
-      viewsCount: 0,
-      conversionCount: 0,
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.landingPages.set(rec.id, rec);
-    return rec;
-  }
-
-  updateLandingPage(orgId: string, id: string, patch: Partial<LandingPageItem>): LandingPageItem | null {
-    const p = this.landingPages.get(id);
-    if (!p || p.organizationId !== orgId) return null;
-    Object.assign(p, patch, { updatedAt: new Date().toISOString() });
-    if (patch.bodyHtml !== undefined) p.bodyHtml = sanitizeMarketingHtml(patch.bodyHtml);
-    return p;
-  }
-
-  deleteLandingPage(orgId: string, id: string): boolean {
-    const p = this.landingPages.get(id);
-    if (!p || p.organizationId !== orgId) return false;
-    return this.landingPages.delete(id);
-  }
-
-  getPublicLandingPage(slug: string): LandingPageItem | null {
-    const p = [...this.landingPages.values()].find((x) => x.slug === slug.toLowerCase());
-    if (!p || !p.published) return null;
-    p.viewsCount += 1;
-    return p;
   }
 }
 
